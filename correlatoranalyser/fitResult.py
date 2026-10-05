@@ -233,7 +233,7 @@ class FitResult:
                 "Cannot determine Ndata: abscissa has not been set."
             )
         #return int(np.prod(self.abscissa.shape))
-        return int( self.abscissa.shape[-1] )
+        return int( np.max(self.abscissa.shape) )
 
     # ------------------------------------------------------------------
     # Evaluation
