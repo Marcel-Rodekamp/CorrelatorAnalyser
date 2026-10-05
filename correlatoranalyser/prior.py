@@ -9,7 +9,20 @@ _VALID_DISTS = {
     "normal"    : "normal",
     "log-normal": "log-normal",
     "log"       : "log-normal",
+    "exp-normal": "exp-normal",
+    "exp"       : "exp-normal",
 }
+
+# np.exp overflows past ~709; the 'exp-normal' branches bail out before that rather than
+# returning inf, which would break the finite-difference gradients iminuit falls back on.
+_EXP_ARG_MAX: float = 700.0
+
+
+def _safe_exp(theta: float) -> float | None:
+    r"""exp(theta), or None when the argument is large enough to overflow."""
+    if theta > _EXP_ARG_MAX:
+        return None
+    return float(np.exp(theta))
 
 
 class Prior:
@@ -20,16 +33,28 @@ class Prior:
 
         normal:     ((theta - mean) / sdev)^2
         log-normal: ((log(theta) - mean) / sdev)^2
+        exp-normal: ((exp(theta) - mean) / sdev)^2
+
+    'exp-normal' is a *normal* prior on exp(theta), for models that carry a log-parametrised
+    parameter -- e.g. the ratio models of lib_fit_models.py, whose fit variable is
+    log(dE1(q)) while the physical quantity being priored is dE1(q) itself.  mean and sdev
+    then live in the physical (exponentiated) space, not in the parameter space.
+
+    NOTE for 'exp-normal': fit_helper._get_p0 seeds a parameter from prior[key].mean, which
+    is the *exponentiated* value here and hence the wrong start for the log-parameter.  Pass
+    p0[key] = log(mean) explicitly; p0 takes precedence over the prior centre.
 
     Parameters
     ----------
     mean : float
         Central value of the prior.
         For log-normal this is the mean of log(theta), not of theta itself.
+        For exp-normal this is the mean of exp(theta), not of theta itself.
     sdev : float
         Standard deviation of the prior.
     dist : str
-        Distribution family: 'normal', 'log-normal', or 'log'. (default: 'normal')
+        Distribution family: 'normal', 'log-normal'/'log', or 'exp-normal'/'exp'.
+        (default: 'normal')
     """
 
     mean: float
@@ -56,6 +81,13 @@ class Prior:
         """Return the prior chi-squared contribution at parameter value theta."""
         if self.dist == "normal":
             return ((theta - self.mean) / self.sdev) ** 2
+        elif self.dist == "exp-normal":
+            exp_theta = _safe_exp(theta)
+            if exp_theta is None:
+                # Same reasoning as the log-normal branch below: a large finite penalty
+                # rather than inf, so finite-difference gradients survive the boundary.
+                return 1e30
+            return ((exp_theta - self.mean) / self.sdev) ** 2
         else:
             if theta <= 0:
                 # Return a large finite penalty.
@@ -72,6 +104,12 @@ class Prior:
         """Return d(chi²_prior)/d(theta) — the gradient of the prior contribution."""
         if self.dist == "normal":
             return 2.0 * (theta - self.mean) / self.sdev ** 2
+        elif self.dist == "exp-normal":
+            exp_theta = _safe_exp(theta)
+            if exp_theta is None:
+                # Consistent with __call__: d const / dx = 0
+                return 0
+            return 2.0 * (exp_theta - self.mean) * exp_theta / self.sdev ** 2
         else:
             if theta <= 0:
                 # Consistent with __call__: d const / dx = 0
@@ -86,6 +124,11 @@ class Prior:
         """Return d2(prior)/d(theta)2 — the second derivative of the prior contribution."""
         if self.dist == "normal":
             return 2.0 / self.sdev ** 2
+        elif self.dist == "exp-normal":
+            exp_theta = _safe_exp(theta)
+            if exp_theta is None:
+                return 0.0
+            return 2.0 * exp_theta * (2.0 * exp_theta - self.mean) / self.sdev ** 2
         else:  # log-normal
             if theta <= 0:
                 return 0.0
@@ -100,6 +143,9 @@ class Prior:
         import gvar as gv
 
         g = gv.gvar(self.mean, self.sdev)
+
+        # 'exp-normal' means the prior is normal in exp(theta), so mean/sdev already describe
+        # a plain Gaussian -- just in the exponentiated space rather than in the parameter.
         return gv.log(g) if self.dist == "log-normal" else g
 
     # ------------------------------------------------------------------
@@ -165,6 +211,8 @@ class Prior:
     def __repr__(self) -> str:
         if self.dist == "normal":
             return f"N[μ={self.mean:g}, σ={self.sdev:g}]"
+        elif self.dist == "exp-normal":
+            return f"expN[μ={self.mean:g}, σ={self.sdev:g}]"
         else:
             return f"logN[μ={self.mean:g}, σ={self.sdev:g}]"
 
