@@ -1641,3 +1641,96 @@ class TestRealImag:
         rspl = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
         d    = Data.import_resamples(resample_type="bst", rspl=rspl, Nresample=3)
         np.testing.assert_array_equal(d.imag.mean, np.zeros(2))
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Delayed binning
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _direct_leave_bin_out(raw, w, m):
+    """Leave-m-out reweighted jackknife computed directly from the raw data."""
+    Nbin = raw.shape[0] // m
+    wO   = w[:, None] * raw
+    out  = np.empty((Nbin, raw.shape[1]))
+    for i in range(Nbin):
+        keep   = np.ones(raw.shape[0], dtype=bool)
+        keep[i * m:(i + 1) * m] = False
+        out[i] = wO[keep].sum(axis=0) / w[keep].sum()
+    return out
+
+
+class TestDelayedBinning:
+
+    def test_requires_jackknife(self, bst):
+        with pytest.raises(RuntimeError):
+            bst.delayed_binning(BS)
+
+    @pytest.mark.parametrize("m", [1, 2, 5, 8])
+    def test_unweighted_matches_uniform_formula(self, jkn, m):
+        """Without rwf the coefficient reduces to (N-1)/(N-m)."""
+        d   = jkn.delayed_binning(m)
+        mu  = jkn.mean
+        exp = np.array([mu + (N - 1) / (N - m) * (jkn.rspl[i * m:(i + 1) * m].sum(axis=0) - m * mu)
+                        for i in range(N // m)])
+        np.testing.assert_allclose(d.rspl, exp, rtol=1e-13)
+        assert d._rwf_rspl is None
+
+    @pytest.mark.parametrize("m", [2, 5, 8])
+    def test_unweighted_primary_matches_direct(self, raw, jkn, m):
+        np.testing.assert_allclose(jkn.delayed_binning(m).rspl,
+                                   _direct_leave_bin_out(raw, np.ones(N), m), rtol=1e-12)
+
+    @pytest.mark.parametrize("sigma", [0.1, 1.0])
+    @pytest.mark.parametrize("m", [2, 5, 8])
+    def test_rwf_primary_matches_direct(self, raw, sigma, m):
+        """For a reweighted primary observable the reconstruction is exact."""
+        w = np.exp(np.random.default_rng(7).normal(0.0, sigma, size=N))
+        d = Data(resample_type="jkn", data=raw, rwf=w).delayed_binning(m)
+        np.testing.assert_allclose(d.rspl, _direct_leave_bin_out(raw, w, m), rtol=1e-12)
+
+    def test_rwf_binsize_one_is_identity(self, jkn_rwf):
+        d = jkn_rwf.delayed_binning(1)
+        np.testing.assert_allclose(d.rspl, jkn_rwf.rspl, rtol=1e-13)
+        np.testing.assert_allclose(d._rwf_rspl, jkn_rwf._rwf_rspl, rtol=1e-13)
+
+    def test_rwf_centre_is_reweighted_mean(self, raw, rwf, jkn_rwf):
+        d = jkn_rwf.delayed_binning(BS)
+        np.testing.assert_allclose(d._mean, (rwf[:, None] * raw).sum(axis=0) / rwf.sum(), rtol=1e-12)
+
+    def test_rwf_rspl_matches_blocked_construction(self, raw, rwf, jkn_rwf, jkn_rwf_blk):
+        """Binned rwf resamples agree with blocking at construction; so do the primary resamples."""
+        d = jkn_rwf.delayed_binning(BS)
+        np.testing.assert_allclose(d._rwf_rspl, jkn_rwf_blk._rwf_rspl, rtol=1e-12)
+        np.testing.assert_allclose(d.rspl, jkn_rwf_blk.rspl, rtol=1e-12)
+
+    def test_rwf_linear_combination_exact_after_indexing(self, raw):
+        """Indexing and linear arithmetic keep the rwf resamples, so the reconstruction stays exact;
+        the uniform (unweighted) coefficient is not."""
+        m      = BS
+        w      = np.exp(np.random.default_rng(7).normal(0.0, 1.0, size=N))
+        d      = Data(resample_type="jkn", data=raw, rwf=w)
+        lin    = d[0] + 2.0 * d[3]
+        assert lin._rwf_rspl is not None
+        direct = _direct_leave_bin_out(raw, w, m)
+        direct = direct[:, 0] + 2.0 * direct[:, 3]
+
+        rec = lin.delayed_binning(m)
+        np.testing.assert_allclose(rec.rspl, direct, rtol=1e-12)
+
+        mu      = rec._mean
+        uniform = np.array([mu + (N - 1) / (N - m) * (lin.rspl[i * m:(i + 1) * m].sum() - m * mu)
+                            for i in range(N // m)])
+        assert np.max(np.abs(uniform - direct)) > 1e3 * np.max(np.abs(rec.rspl - direct))
+
+    def test_rwf_derived_close_to_direct(self, raw):
+        """A nonlinear function of reweighted means is reconstructed up to the second-order remainder."""
+        m      = BS
+        w      = np.exp(np.random.default_rng(7).normal(0.0, 1.0, size=N))
+        d      = Data(resample_type="jkn", data=raw, rwf=w)
+        direct = _direct_leave_bin_out(raw, w, m)
+        direct = direct[:, 0] / direct[:, 1]
+        rec    = (d[0] / d[1]).delayed_binning(m)
+        assert np.max(np.abs(rec.rspl - direct)) < 0.15 * np.std(direct)
+        # resulting error estimate agrees with the direct leave-m-out jackknife
+        Nb = N // m
+        err_direct = np.sqrt((Nb - 1) / Nb * np.sum((direct - direct.mean()) ** 2))
+        assert rec.serr == pytest.approx(err_direct, rel=0.05)

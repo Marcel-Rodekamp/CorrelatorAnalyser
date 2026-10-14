@@ -1410,37 +1410,69 @@ class Data:
         r"""
            Execute delayed binning on jackknifed data
 
-            let i = 0,1,..., N/bin_size be the leave-m-out jackknifes that will be reconstructed and k = 0,1,...,N.
+            let i = 0,1,..., N/bin_size be the leave-m-out jackknifes (bins B_i = [i*bin_size, (i+1)*bin_size))
+            that will be reconstructed from the single-elimination jackknifes x[k], k = 0,1,...,N-1.
             Then the reconstructed jackknifes are
 
-            x_del[i] = mu + ((N-1)/(N-bin_size)) * ( {\sum_{b_i\in [i*bin_size, (i+1)*bin_size] } x[b_i]} - bin_size * mu )
+            x_del[i] = mu + \sum_{k \in B_i} c_k^{(B_i)} ( x[k] - mu ),
 
-            where mu = 1/N sum_n x_n is the mean of the data.
+            c_k^{(B)} = (W - w_k) / (W - W_B),
 
-            The mean is simply copied, as it doesn't change via leave-m-out jackknife
+            with reweighting factors w_k, W = \sum_k w_k and W_B = \sum_{k\in B} w_k. This is exact for primary
+            observables and holds up to O(1/((N-1)(N-m))) for derived quantities (Spiegel, PhD thesis, App. A.4,
+            generalised to reweighting). The coefficients are computed from the jackknifed reweighting factors
+            w^{(k)} = (W - w_k)/(N-1) stored in _rwf_rspl. Without reweighting (w_k = 1) they reduce to
+            c_k = (N-1)/(N-bin_size).
+
+            mu is the full-sample estimate: the locked mean if locked_mean is set, otherwise the jackknife
+            average weighted by w^{(k)}, mu = \sum_k w^{(k)} x[k] / \sum_k w^{(k)}, which reproduces the
+            reweighted mean exactly for primary observables (and is the plain average without reweighting).
+
+            Configurations beyond the last full bin (N % bin_size) are dropped. If reweighting factors are
+            present, the binned jackknife of the reweighting factors, (W - W_B)/(N - bin_size), is attached.
 
             Parameters
             ----------
 
-            binsize: int 
-                Target bin size that will be reconstructed from the data 
+            binsize: int
+                Target bin size that will be reconstructed from the data
 
         """
         if self.resample_type != "jkn":
             raise RuntimeError(f"Delayed binning only possible with jackknife but data is {self}")
 
+        N: int = self.Nresample
+        Nbin: int = N // binsize
+
         delayed_data: Data = Data.zeros(
             resample_type = "jkn",
             shape         = self.shape if len(self.shape) > 0 else None,
             Ndata         = self.Ndata,
-            Nresample     = self.Nresample//binsize,
-            tag           = self.tag, 
+            Nresample     = Nbin,
+            tag           = self.tag,
             locked_mean   = self.locked_mean
         )
 
-        for i in range(delayed_data.Nresample):
-            delayed_data.rspl[i,...] = self.mean + (self.Nresample-1)/(self.Nresample-binsize) * (np.sum( self.rspl[i*binsize:(i+1)*binsize,...], axis=0) - binsize * self.mean )
-        delayed_data.mean = self.mean
+        rwf_rspl: np.ndarray = self._rwf_rspl if self._rwf_rspl is not None else np.ones(N)
+
+        if self.locked_mean:
+            mu = self.mean
+        else:
+            mu = np.tensordot(rwf_rspl, self.rspl, axes=(0, 0)) / np.sum(rwf_rspl)
+
+        W_minus_w: np.ndarray = (N - 1) * rwf_rspl    # W - w_k
+        W: float = N * np.mean(rwf_rspl)
+
+        W_minus_WB: np.ndarray = np.zeros(Nbin)
+        for i in range(Nbin):
+            B = slice(i * binsize, (i + 1) * binsize)
+            W_minus_WB[i] = np.sum(W_minus_w[B]) - (binsize - 1) * W
+            coeff = W_minus_w[B] / W_minus_WB[i]
+            delayed_data.rspl[i, ...] = mu + np.tensordot(coeff, self.rspl[B, ...] - mu, axes=(0, 0))
+        delayed_data.mean = mu
+
+        if self._rwf_rspl is not None:
+            delayed_data._rwf_rspl = W_minus_WB / (N - binsize)
 
         return delayed_data
 
@@ -1623,6 +1655,7 @@ class Data:
                 resample_type=self.resample_type,
                 rspl=self._rspl[:, *idx],
                 mean=mean_tmp,
+                rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
@@ -1638,6 +1671,7 @@ class Data:
                 resample_type=self.resample_type,
                 rspl=self._rspl[:, idx],
                 mean=mean_tmp,
+                rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
