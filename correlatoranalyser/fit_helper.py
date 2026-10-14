@@ -1,5 +1,9 @@
+import zlib
+
 import numpy as np
 from .data import Data
+from . import prior as _prior
+from .prior import Prior
 
 # =============================================================================
 # Validation helpers (shared with all backends)
@@ -75,6 +79,78 @@ def _get_p0(prior, p0):
     return result
  
 
+
+def _get_prior_seed(seed=None):
+    """Return *seed*, or the global ``prior.PRIOR_SEED`` if it is None."""
+    seed = _prior.PRIOR_SEED if seed is None else seed
+    if not isinstance(seed, (int, np.integer)) or seed < 0:
+        raise ValueError(f"prior_seed must be a non-negative integer, got {seed!r}")
+    return int(seed)
+
+
+def _resample_priors(prior, Nres, resample_type, seed=None):
+    r"""
+        Return one prior dict per resample with randomised prior centres.
+
+        A prior is information on the same footing as the data, so its uncertainty has to
+        propagate into the resample spread just like the data's.  Fitting every resample
+        with the *same* prior centre pins prior-dominated parameters to that centre and the
+        resample error collapses (to zero in the limit where the data carry no information).
+        Instead, the centre of each prior is shifted on resample ``n`` by
+
+            mean_n = mean + sdev * xi_n
+
+        in the space in which the prior is Gaussian (theta, log(theta), or exp(theta) for
+        'normal', 'log-normal', 'exp-normal' -- i.e. exactly the space mean/sdev live in).
+        The xi_n are standard-normal draws, centred and rescaled such that the resample error
+        estimator of ``Data`` returns exactly 1 for them:
+
+            bst: std(xi, ddof=1)               = 1
+            jkn: sqrt(Nres - 1) * std(xi)      = 1
+
+        so the prior enters the resample error with exactly its width sdev (in the linear
+        regime), free of Monte-Carlo noise.  The central-value fit keeps the unshifted prior.
+
+        Each parameter draws from its own stream seeded by (seed, parameter name).  Fits that
+        share a parameter name, a seed and the resample configuration therefore see identical
+        shifts for it, which keeps resampled model averages consistent.
+
+        Parameters
+        ----------
+        prior         : dict[str, Prior] | None
+        Nres          : int
+        resample_type : str             'bst' or 'jkn'
+        seed          : int | None      non-negative; None → global ``prior.PRIOR_SEED``
+
+        Returns
+        -------
+        list[dict[str, Prior] | None]
+            Entry ``n`` is the prior dict for resample ``n``; all ``None`` if *prior* is None.
+    """
+    if prior is None:
+        return [None] * Nres
+
+    if resample_type not in ("bst", "jkn"):
+        raise ValueError(f"resample_type must be 'bst' or 'jkn', got '{resample_type}'")
+    if Nres < 2:
+        raise ValueError(f"Resampling the priors requires Nres >= 2, got {Nres}")
+    seed = _get_prior_seed(seed)
+
+    centres = {}
+    for key, p in prior.items():
+        rng = np.random.default_rng([seed, zlib.crc32(key.encode("utf-8"))])
+        xi  = rng.standard_normal(Nres)
+        xi -= xi.mean()
+        if resample_type == "jkn":
+            xi /= np.sqrt(Nres - 1) * np.std(xi)
+        else:
+            xi /= np.std(xi, ddof=1)
+        centres[key] = p.mean + p.sdev * xi
+
+    return [
+        {key: Prior(centres[key][n], p.sdev, p.dist) for key, p in prior.items()}
+        for n in range(Nres)
+    ]
 
 
 def _get_abscissa(abscissa, nres=None):

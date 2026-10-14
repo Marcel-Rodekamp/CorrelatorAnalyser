@@ -17,6 +17,11 @@ _VALID_DISTS = {
 # returning inf, which would break the finite-difference gradients iminuit falls back on.
 _EXP_ARG_MAX: float = 700.0
 
+# Default seed of the prior-centre randomisation on resample fits (see
+# fit_helper._resample_priors), analogous to data.SEED for the resampling itself.
+# Read at call time, so it can be overridden globally: correlatoranalyser.prior.PRIOR_SEED = ...
+PRIOR_SEED: int = 61483
+
 
 def _safe_exp(theta: float) -> float | None:
     r"""exp(theta), or None when the argument is large enough to overflow."""

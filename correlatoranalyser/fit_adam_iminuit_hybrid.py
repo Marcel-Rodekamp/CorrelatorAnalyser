@@ -9,7 +9,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 
-from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv
+from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # Cost-function builders — plain iminuit path
 from .fit_iminuit import (
@@ -413,6 +413,8 @@ def fit_adam_iminuit_hybrid(
     # Model and parameters
     model: Callable | None = None,
     prior: dict[str, Prior] | None = None,
+    resample_prior: bool = False,
+    prior_seed: int | None = None,
     p0: dict | None = None,
     linear_params: list[str] | None = None,
     # ADAM hyperparameters
@@ -463,6 +465,13 @@ def fit_adam_iminuit_hybrid(
         May optionally carry a ``.grad`` attribute for analytic gradients.
     prior : dict[str, Prior] | None
         Priors keyed by parameter name.
+    resample_prior : bool
+        Randomise the prior centres on every resample so that the prior uncertainty
+        propagates into the resample errors (see ``fit_helper._resample_priors``).
+        The central-value fit always uses the unshifted prior. (default: False)
+    prior_seed : int | None
+        Seed of the prior-centre randomisation; None → global ``prior.PRIOR_SEED``.
+        (default: None)
     p0 : dict | None
         Initial parameter values (used when *prior* is None).
     linear_params : list[str] | None
@@ -606,7 +615,7 @@ def fit_adam_iminuit_hybrid(
     # ------------------------------------------------------------------
     # Helper: build a cost function for a given (x, y, correlated) config
     # ------------------------------------------------------------------
-    def _build_cost(x, y, correlated):
+    def _build_cost(x, y, correlated, prior):
         if use_varproj:
             if correlated:
                 return _build_varproj_correlated_cost(
@@ -634,7 +643,7 @@ def fit_adam_iminuit_hybrid(
     if central_value_fit:
         x_cv = _get_abscissa(abscissa)
         y_cv = ordinate.mean
-        cost = _build_cost(x_cv, y_cv, central_value_fit_correlated)
+        cost = _build_cost(x_cv, y_cv, central_value_fit_correlated, prior)
         if central_value_fit_correlated:
             W = cov_inv
         else:
@@ -694,6 +703,13 @@ def fit_adam_iminuit_hybrid(
     if central_value_fit:
         start_vals = {k: v.mean for k,v in fit_result.params.items()}
 
+    if resample_prior and prior is not None:
+        prior_seed = _get_prior_seed(prior_seed)
+        prior_rs   = _resample_priors(prior, Nres, ordinate.resample_type, prior_seed)
+        fit_result.prior_seed = prior_seed
+    else:
+        prior_rs = [prior] * Nres
+
     args = np.empty(Nres, dtype=object)
     if resample_fit_correlated:
         W = cov_inv
@@ -703,7 +719,7 @@ def fit_adam_iminuit_hybrid(
     for nres in range(Nres):
         x_rs = _get_abscissa(abscissa, nres)
         y_rs = ordinate.rspl[nres]
-        cost = _build_cost(x_rs, y_rs, resample_fit_correlated)
+        cost = _build_cost(x_rs, y_rs, resample_fit_correlated, prior_rs[nres])
 
         args[nres] = {
             "least_square": cost,

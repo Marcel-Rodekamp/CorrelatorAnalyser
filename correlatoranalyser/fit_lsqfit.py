@@ -10,7 +10,7 @@ import warnings
 from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
-from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv
+from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # =============================================================================
 # lsqfit argument builder
@@ -137,6 +137,8 @@ def fit_lsqfit(
     # Model and parameters
     model: Callable | None = None,
     prior: dict[str, Prior] | None = None,
+    resample_prior: bool = False,
+    prior_seed: int | None = None,
     p0: dict | None = None,
     svdcut: float | None = None,
     maxiter: int = 10_000,
@@ -165,6 +167,13 @@ def fit_lsqfit(
         Must be compatible with gvar arithmetic.
     prior : dict[str, Prior] | None
         Gaussian or log-normal priors keyed by parameter name.
+    resample_prior : bool
+        Randomise the prior centres on every resample so that the prior uncertainty
+        propagates into the resample errors (see ``fit_helper._resample_priors``).
+        The central-value fit always uses the unshifted prior. (default: False)
+    prior_seed : int | None
+        Seed of the prior-centre randomisation; None → global ``prior.PRIOR_SEED``.
+        (default: None)
     p0 : dict | None
         Initial parameter values. Used when prior is None.
     svdcut : float | None
@@ -230,6 +239,13 @@ def fit_lsqfit(
     # ------------------------------------------------------------------
     # Build per-resample fit arguments
     # ------------------------------------------------------------------
+    if resample_prior and prior is not None:
+        prior_seed = _get_prior_seed(prior_seed)
+        prior_rs   = _resample_priors(prior, Nres, ordinate.resample_type, prior_seed)
+        fit_result.prior_seed = prior_seed
+    else:
+        prior_rs = [prior] * Nres
+
     args = np.empty(Nres, dtype=object)
 
     if central_value_fit:
@@ -248,7 +264,7 @@ def fit_lsqfit(
             W = np.diag(1/ordinate.serr**2)
 
         args[nres] = _build_lsqfit_args(
-            x_rs, ordinate_gvar, model, prior, start_vals,
+            x_rs, ordinate_gvar, model, prior_rs[nres], start_vals,
             resample_fit_correlated, svdcut, maxiter
         )
 

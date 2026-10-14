@@ -96,6 +96,8 @@ prior = {
 }
 ```
 
+By default every resample fit uses the same fixed prior, which underestimates the resample errors of prior-constrained parameters. Pass `resample_prior=True` to randomise the prior centres on every resample, `mean_n = mean + sdev·ξ_n`, so that the prior uncertainty enters the resample errors. The ξ_n are normalised such that the bootstrap/jackknife error estimator returns exactly `sdev`. The central-value fit always uses the unshifted prior. The draws are fixed per parameter name by `prior_seed`, which defaults to the global `correlatoranalyser.prior.PRIOR_SEED` (analogous to `data.SEED`), so models sharing a parameter see identical shifts.
+
 ---
 
 ## Resampling

@@ -7,7 +7,7 @@ import multiprocess as mp
 from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
-from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv
+from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # =============================================================================
 # Cost function constructors
@@ -254,6 +254,8 @@ def fit_iminuit(
     # Model and parameters
     model: Callable | None = None,
     prior: dict[str, Prior] | None = None,
+    resample_prior: bool = False,
+    prior_seed: int | None = None,
     p0: dict | None = None,
     limits: dict | None = None,
     svdcut: float | None = None,
@@ -284,6 +286,13 @@ def fit_iminuit(
         Model function with signature ``model(abscissa, params_dict) -> np.ndarray``.
     prior : dict[str, Prior] | None
         Gaussian priors keyed by parameter name.
+    resample_prior : bool
+        Randomise the prior centres on every resample so that the prior uncertainty
+        propagates into the resample errors (see ``fit_helper._resample_priors``).
+        The central-value fit always uses the unshifted prior. (default: False)
+    prior_seed : int | None
+        Seed of the prior-centre randomisation; None → global ``prior.PRIOR_SEED``.
+        (default: None)
     p0 : dict | None
         Initial parameter values. Used when prior is None.
     limits : dict | None
@@ -404,6 +413,13 @@ def fit_iminuit(
     if central_value_fit:
         start_vals = {k: v.mean for k,v in fit_result.params.items()}
 
+    if resample_prior and prior is not None:
+        prior_seed = _get_prior_seed(prior_seed)
+        prior_rs   = _resample_priors(prior, Nres, ordinate.resample_type, prior_seed)
+        fit_result.prior_seed = prior_seed
+    else:
+        prior_rs = [prior] * Nres
+
     args = np.empty(Nres, dtype=object)
     if resample_fit_correlated:
         W = cov_inv
@@ -415,10 +431,10 @@ def fit_iminuit(
         y_rs = ordinate.rspl[nres]
 
         if resample_fit_correlated:
-            least_square = _build_correlated_cost(x_rs, y_rs, cov_inv, model, param_names, prior, has_grad)
+            least_square = _build_correlated_cost(x_rs, y_rs, cov_inv, model, param_names, prior_rs[nres], has_grad)
         else:
             least_square = _build_uncorrelated_cost(
-                x_rs, y_rs, 1.0 / ordinate.serr, model, param_names, prior, has_grad
+                x_rs, y_rs, 1.0 / ordinate.serr, model, param_names, prior_rs[nres], has_grad
             )
 
         args[nres] = {

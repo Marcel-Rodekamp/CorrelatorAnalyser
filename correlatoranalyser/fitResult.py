@@ -188,6 +188,10 @@ class FitResult:
         self.params: dict[str, Data]        = {}
         self.priors: dict[str, Prior]       = {}
 
+        # Seed of the prior-centre randomisation used for the resample fits
+        # (see fit_helper._resample_priors).  None → priors were not resampled.
+        self.prior_seed: int | None         = None
+
         # Hessian-based (propagated) parameter errors, keyed like self.params.
         # Populated by import_from_iminuit / import_from_lsqfit when
         # Hessian information is available.  mean holds the central-value
@@ -564,6 +568,8 @@ class FitResult:
             grp.create_dataset("Nresample", data=self.Nresample)
         if self.resample_type is not None:
             grp.create_dataset("resample_type", data=self.resample_type)
+        if self.prior_seed is not None:
+            grp.create_dataset("prior_seed", data=self.prior_seed)
 
         # --- model function (source code, not pickle) ---
         if self.fcn is not None:
@@ -640,6 +646,8 @@ class FitResult:
         # scalar metadata
         if "dof" in grp:
             out.dof = int(grp["dof"][()])
+        if "prior_seed" in grp:
+            out.prior_seed = int(grp["prior_seed"][()])
 
         # model function
         if "fcn_source" in grp:
