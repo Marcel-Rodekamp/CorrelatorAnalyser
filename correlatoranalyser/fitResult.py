@@ -154,6 +154,11 @@ class FitResult:
         ``'bst'`` (bootstrap) or ``'jkn'`` (jackknife).
     AIC_small_sample_correction : bool
         Apply the finite-sample AIC correction (AICc).  Default ``True``.
+    logGBF_mode : str | None
+        Treatment of the data covariance in ``logGBF`` (see
+        :meth:`_compute_logGBF`).  ``None`` omits the -1/2 ln det(Sigma_y)
+        term (it cancels between fits to the same data), ``'diag'`` and
+        ``'full'`` include it with the diagonal / full data covariance.
     """
 
     # ------------------------------------------------------------------
@@ -166,6 +171,7 @@ class FitResult:
         Nresample: int | None = None,
         resample_type: str | None = None,
         AIC_small_sample_correction: bool = True,
+        logGBF_mode: str | None = None,
     ) -> None:
 
         if resample_type not in (None, "bst", "jkn"):
@@ -177,10 +183,16 @@ class FitResult:
                 f"Nresample must be set when resample_type='{resample_type}'."
             )
 
+        if logGBF_mode not in (None, "diag", "full"):
+            raise ValueError(
+                f"logGBF_mode must be None, 'diag' or 'full'; got '{logGBF_mode}'."
+            )
+
         self.abscissa: np.ndarray | Data | None = abscissa
         self.Nresample: int | None              = Nresample
         self.resample_type: str | None          = resample_type
         self.AIC_small_sample_correction: bool  = AIC_small_sample_correction
+        self.logGBF_mode: str | None            = logGBF_mode
 
         # Set by import_from_* methods
         self.fcn: Callable | None           = None
@@ -206,6 +218,7 @@ class FitResult:
         self.expected_chi2:Data | float | None = None
         self.expected_p_value: Data | float | None = None
         self.expected_AIC: Data | float | None = None
+        self.logGBF:  Data | float | None = None
 
         # Initialise Data containers when resample fits are requested.
         if self.has_resamples:
@@ -215,6 +228,7 @@ class FitResult:
             self.expected_chi2 = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
             self.expected_p_value = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
             self.expected_AIC = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
+            self.logGBF = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
 
         # Raw backend objects (not serialised).
         self.fit_output: Any = None                          # central value
@@ -352,6 +366,110 @@ class FitResult:
 
         return aic
 
+
+    def _compute_logGBF(
+        self,
+        chi2: float,
+        J: np.ndarray | None,
+        cov: np.ndarray | None,
+        W: np.ndarray | None,
+        cv: dict[str, float],
+    ) -> float:
+        r"""
+        Log Gaussian Bayes factor, same definition as ``lsqfit.nonlinear_fit.logGBF``.
+
+        .. math::
+            \log\mathrm{GBF} = \tfrac12\big[-\ln\det A - \ln\det\Sigma_y
+            - \ln\det\Sigma_p - \chi^2 - \mathrm{dof}\,\ln 2\pi\big],
+
+        with :math:`A = J W J^T + \Sigma_p^{-1}` (Gauss-Newton posterior
+        precision), :math:`\mathrm{dof} = N_y + N_\mathrm{priors} - N_\mathrm{params}`
+        and chi2 including the prior term.  Parameters without a prior have
+        flat (unit-density) priors, as in lsqfit.
+
+        ``self.logGBF_mode`` selects the data covariance:
+
+        * ``None``: the :math:`\ln\det\Sigma_y` term is omitted; ``W`` (the
+          weight matrix of the fit, ``diag(1/diag(cov))`` if not given) enters A.
+        * ``'diag'``: Sigma_y = diag(cov), W = Sigma_y^-1.
+        * ``'full'``: Sigma_y = cov, W = cov^-1.
+
+        chi2 is taken from the fit, so ``'diag'`` / ``'full'`` are only
+        self-consistent if the fit itself used the diagonal / full covariance.
+
+        Log-normal priors are Gaussian in log(theta); J is converted with the
+        chain rule (as lsqfit, no Jacobian of the transformation).  Exp-normal
+        priors are not supported (warning, nan).
+
+        Parameters
+        ----------
+        chi2 : float
+            Minimal chi2 including the prior contribution.
+        J : np.ndarray | None
+            Jacobian, shape (Nparams, Ny), rows ordered like ``self.params``.
+        cov : np.ndarray | None
+            Data covariance (Ny, Ny).
+        W : np.ndarray | None
+            Weight matrix of the fit (only used for ``logGBF_mode=None``).
+        cv : dict[str, float]
+            Parameter values of this fit.
+
+        Returns
+        -------
+        float
+            logGBF; nan without priors, without J / cov, or if A is not positive definite.
+        """
+        if not self.priors or J is None or cov is None:
+            return float("nan")
+        if any(p.dist == "exp-normal" for p in self.priors.values()):
+            warnings.warn(
+                "logGBF is not implemented for exp-normal priors; storing nan.",
+                RuntimeWarning, stacklevel=3,
+            )
+            return float("nan")
+
+        J = np.asarray(J, dtype=float)
+        names = list(self.params)
+        Np, Ny = J.shape
+        if Np != len(names) or cov.shape != (Ny, Ny):
+            return float("nan")
+
+        # prior precision (in the variable the prior is Gaussian in) and chain rule for log-normal
+        J = J.copy()
+        prec = np.zeros(Np)
+        logdet_prior = 0.0
+        for i, key in enumerate(names):
+            p = self.priors.get(key)
+            if p is None:
+                continue
+            prec[i] = 1.0 / p.sdev**2
+            logdet_prior += np.log(p.sdev**2)
+            if p.dist == "log-normal":
+                J[i] *= cv[key]
+
+        if self.logGBF_mode == "full":
+            Sy = cov
+        elif self.logGBF_mode == "diag":
+            Sy = np.diag(np.diag(cov))
+        else:
+            Sy = None
+
+        if Sy is not None:
+            sign, logdet_y = np.linalg.slogdet(Sy)
+            if sign <= 0:
+                return float("nan")
+            Wh = np.linalg.inv(Sy)
+        else:
+            logdet_y = 0.0
+            Wh = W if W is not None else np.diag(1.0 / np.diag(cov))
+
+        A = J @ Wh @ J.T + np.diag(prec)
+        sign, logdet_A = np.linalg.slogdet(A)
+        if sign <= 0:
+            return float("nan")
+
+        dof = Ny + len(self.priors) - Np
+        return float(0.5 * (-logdet_A - logdet_y - logdet_prior - chi2 - dof * np.log(2.0 * np.pi)))
 
     # ------------------------------------------------------------------
     # Expected chi2
@@ -511,6 +629,8 @@ class FitResult:
                 f"  AIC            = {self.AIC.mean:.3g}",
                 f"  <AIC>          = {self.expected_AIC.mean:.3g}",
             ]
+            if self.logGBF is not None and self.logGBF.mean is not None:
+                lines.append(f"  logGBF         = {self.logGBF.mean:.3g}")
         else:
             lines = [
                 f"FitResult[{truncation_report}{abscissa_range}, Ndata={self.Ndata}, resample:{resample_tag}]:",
@@ -521,6 +641,8 @@ class FitResult:
                 f"  AIC          = {self.AIC:.3g}",
                 f"  <AIC>        = {self.expected_AIC:.3g}",
             ]
+            if self.logGBF is not None:
+                lines.append(f"  logGBF       = {self.logGBF:.3g}")
     
         for key, p in self.params.items():
             prior_tag = f"  [{self.priors[key]}]" if key in self.priors else ""
@@ -593,8 +715,10 @@ class FitResult:
             prior.serialize(grp, node=f"priors/{key}")
 
         # --- fit quality ---
-        for name, val in (("chi2", self.chi2), ("expected_chi2", self.expected_chi2), ("p_value", self.p_value), ("expected_p_value", self.expected_p_value), ("AIC", self.AIC), ("expected_AIC", self.expected_AIC)):
+        for name, val in (("chi2", self.chi2), ("expected_chi2", self.expected_chi2), ("p_value", self.p_value), ("expected_p_value", self.expected_p_value), ("AIC", self.AIC), ("expected_AIC", self.expected_AIC), ("logGBF", self.logGBF)):
             if isinstance(val, Data):
+                if name == "logGBF" and val.mean is None:
+                    continue    # never filled (e.g. FitResult assembled by hand)
                 val.serialize(grp, node=name)
             elif val is not None:
                 grp.create_dataset(name, data=val)
@@ -680,7 +804,7 @@ class FitResult:
             }
 
         # fit quality
-        for name in ("chi2", "expected_chi2", "p_value", "expected_p_value", "AIC", "expected_AIC"):
+        for name in ("chi2", "expected_chi2", "p_value", "expected_p_value", "AIC", "expected_AIC", "logGBF"):
             val = _deserialise_scalar_or_data(grp, name)
             if val is not None:
                 setattr(out, name, val)
@@ -732,12 +856,16 @@ class FitResult:
         expected_chi2: float | None,
         expected_p_value: float | None,
         nres: int | None,
+        J: np.ndarray | None = None,
+        cov: np.ndarray | None = None,
+        W: np.ndarray | None = None,
     ) -> None:
         """
         Write chi2, expected chi2 (defaults to dof), p-value, expected
         p-value (eq. 2.18 of arXiv:2209.14188; defaults to p-value), AIC,
-        and expected AIC (dof -> expected chi2 in the AIC formula;
-        defaults to AIC) for a central-value or resample fit.
+        expected AIC (dof -> expected chi2 in the AIC formula;
+        defaults to AIC) and logGBF (see :meth:`_compute_logGBF`; needs
+        J and cov, else nan) for a central-value or resample fit.
         """
         exp_chi2_val = expected_chi2 if expected_chi2 is not None else self.dof
 
@@ -745,6 +873,11 @@ class FitResult:
         aic       = self._compute_AIC(chi2)
         exp_p_val = expected_p_value if expected_p_value is not None else p_val
         exp_aic   = self._compute_expected_AIC(chi2, exp_chi2_val)
+        cv        = {
+            k: (self.params[k].mean if nres is None else self.params[k].rspl[nres])
+            for k in self.params
+        }
+        logGBF    = self._compute_logGBF(chi2, J, cov, W, cv)
 
         if nres is None:
             if self.has_resamples:
@@ -754,6 +887,7 @@ class FitResult:
                 self.expected_p_value.mean = exp_p_val
                 self.expected_chi2.mean   = exp_chi2_val
                 self.expected_AIC.mean    = exp_aic
+                self.logGBF.mean          = logGBF
             else:
                 self.chi2              = chi2
                 self.p_value           = p_val
@@ -761,6 +895,7 @@ class FitResult:
                 self.expected_p_value  = exp_p_val
                 self.expected_chi2     = exp_chi2_val
                 self.expected_AIC      = exp_aic
+                self.logGBF            = logGBF
         else:
             self.chi2.rspl[nres]              = chi2
             self.p_value.rspl[nres]           = p_val
@@ -768,6 +903,7 @@ class FitResult:
             self.expected_p_value.rspl[nres]  = exp_p_val
             self.expected_chi2.rspl[nres]     = exp_chi2_val
             self.expected_AIC.rspl[nres]      = exp_aic
+            self.logGBF.rspl[nres]            = logGBF
 
     def _init_resample_store(self) -> None:
         """Lazily create the per-resample raw-output list."""
@@ -931,7 +1067,8 @@ class FitResult:
             for key, p in prior.items():
                 self.priors[key] = p
 
-        if cov is not None and W is not None:
+        J = None
+        if cov is not None and (W is not None or self.priors):
             cv = {
                 k: self.params[k].mean if nres is None else self.params[k].rspl[nres]
                 for k in self.params
@@ -939,6 +1076,7 @@ class FitResult:
 
             J = self._build_jacobian(model, cv, variable_projection)
 
+        if cov is not None and W is not None:
             Npriors  = len(prior) if prior else 0
             exp_chi2 = self.compute_expected_chi2(cov, W, J, Npriors=Npriors)
             exp_pval = self.compute_p_value(cov, W, J, minuit.fval, Npriors=Npriors)
@@ -947,7 +1085,7 @@ class FitResult:
             exp_pval = None
 
         # --- fit quality ---
-        self._store_fit_quality(minuit.fval, exp_chi2, exp_pval, nres)
+        self._store_fit_quality(minuit.fval, exp_chi2, exp_pval, nres, J=J, cov=cov, W=W)
 
         # --- raw backend object (not serialised) ---
         if nres is None:
@@ -1018,7 +1156,8 @@ class FitResult:
             for key, prior in imported.items():
                 self.priors[key] = prior
 
-        if cov is not None and W is not None:
+        J = None
+        if cov is not None and (W is not None or self.priors):
             cv = {
                 k: self.params[k].mean if nres is None else self.params[k].rspl[nres]
                   for k in self.params
@@ -1026,6 +1165,7 @@ class FitResult:
 
             J  = (nlf.fcn.grad(self.abscissa, cv) if hasattr(nlf.fcn, "grad") else _jacobian_fd(nlf.fcn, self.abscissa, cv))
 
+        if cov is not None and W is not None:
             Npriors  = len(self.priors) if self.priors else 0
             exp_chi2 = self.compute_expected_chi2(cov, W, J, Npriors=Npriors)
             exp_pval = self.compute_p_value(cov, W, J, float(nlf.chi2), Npriors=Npriors)
@@ -1036,7 +1176,7 @@ class FitResult:
         # --- fit quality ---
         # lsqfit stores p-value in nlf.Q; we re-compute from chi2 for
         # consistency with the other backends.
-        self._store_fit_quality(float(nlf.chi2), exp_chi2, exp_pval, nres)
+        self._store_fit_quality(float(nlf.chi2), exp_chi2, exp_pval, nres, J=J, cov=cov, W=W)
 
         # --- raw backend object (not serialised) ---
         if nres is None:

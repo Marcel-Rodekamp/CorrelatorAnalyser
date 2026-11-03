@@ -141,6 +141,7 @@ def fit_lsqfit(
     prior_seed: int | None = None,
     p0: dict | None = None,
     svdcut: float | None = None,
+    logGBF_mode: str | None = None,
     maxiter: int = 10_000,
     # Parallelisation
     Nproc: int | None = None,
@@ -178,6 +179,8 @@ def fit_lsqfit(
         Initial parameter values. Used when prior is None.
     svdcut : float | None
         SVD cut passed directly to lsqfit.
+    logGBF_mode : str | None
+        Data covariance in ``FitResult.logGBF``: None (omit ln det Sigma_y), 'diag' or 'full'. (default: None)
     maxiter : int
         Maximum iterations. (default: 10 000)
     Nproc : int | None
@@ -209,6 +212,7 @@ def fit_lsqfit(
         abscissa      = abscissa,
         Nresample     = Nres if resample_fit else None,
         resample_type = ordinate.resample_type if resample_fit else None,
+        logGBF_mode   = logGBF_mode,
     )
 
     # ------------------------------------------------------------------

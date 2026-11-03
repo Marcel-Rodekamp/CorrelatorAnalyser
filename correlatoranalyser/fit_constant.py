@@ -34,6 +34,7 @@ def fit_constant(
     # Linear model options
     constant_name: str | None = None,
     svdcut: float | None = None,
+    logGBF_mode: str | None = None,
 ) -> FitResult:
     r"""
     Closed-form weighted constant fit.
@@ -65,6 +66,8 @@ def fit_constant(
         Name for the fit parameters. Defaults to "a"
     svdcut : float | None
         Relative SVD cut for the covariance matrix in correlated fits.
+    logGBF_mode : str | None
+        Data covariance in ``FitResult.logGBF``: None (omit ln det Sigma_y), 'diag' or 'full'. (default: None)
 
     Returns
     -------
@@ -105,6 +108,7 @@ def fit_constant(
         abscissa      = abscissa,
         Nresample     = Nres if resample_fit else None,
         resample_type = ordinate.resample_type if resample_fit else None,
+        logGBF_mode   = logGBF_mode,
     )
 
     # ------------------------------------------------------------------

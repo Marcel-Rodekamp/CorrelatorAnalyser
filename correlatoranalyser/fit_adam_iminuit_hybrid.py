@@ -427,6 +427,7 @@ def fit_adam_iminuit_hybrid(
     # iminuit / shared parameters
     limits:   dict | None  = None,
     svdcut:   float | None = None,
+    logGBF_mode: str | None = None,
     maxiter:  int          = 10_000,
     tolerance: int = 0.1,
     strategy: int = 0,
@@ -499,6 +500,8 @@ def fit_adam_iminuit_hybrid(
         Parameter bounds forwarded to both ADAM (via clipping) and iminuit.
     svdcut : float | None
         Relative SVD cut for the covariance matrix in correlated fits.
+    logGBF_mode : str | None
+        Data covariance in ``FitResult.logGBF``: None (omit ln det Sigma_y), 'diag' or 'full'. (default: None)
     maxiter : int
         Maximum Minuit iterations.  (default: 10 000)
     tol: float
@@ -610,6 +613,7 @@ def fit_adam_iminuit_hybrid(
         abscissa      = abscissa,
         Nresample     = Nres if resample_fit else None,
         resample_type = ordinate.resample_type if resample_fit else None,
+        logGBF_mode   = logGBF_mode,
     )
 
     # ------------------------------------------------------------------
