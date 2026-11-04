@@ -1,4 +1,6 @@
 import numpy as np
+import operator
+import warnings
 from numpy import _NoValue  # type: ignore
 
 import h5py as h5
@@ -28,12 +30,50 @@ np.random.seed(SEED)
 rng: Callable[[], np.random.Generator] = lambda: np.random.default_rng(seed=SEED)
 
 
+def _plugin_mean(func: Callable[..., Any], result_rspl: np.ndarray, *operands: Any) -> Any:
+    r"""
+        Central value of a derived quantity as the plug-in f(mean_1, mean_2, ...).
+
+        Data operands enter with their stored mean. An ndarray operand that carries a resample axis (same
+        ndim as the result and length Nresample along axis 0) enters with its mean over that axis, any other
+        operand is passed through unchanged. If f cannot be evaluated on the means or yields a shape that
+        does not match the resamples the mean over the resamples is returned and a warning is issued.
+
+        param:
+            - func: callable,            the operation, called as func(*operands)
+            - result_rspl: np.ndarray,   resamples of the result f(rspl_1[k], rspl_2[k], ...)
+            - operands: Data, np.ndarray, Number
+    """
+    n_res: int = result_rspl.shape[0]
+    ndim: int = result_rspl.ndim
+
+    def central(x: Any) -> Any:
+        if isinstance(x, Data):
+            return x._mean
+        if isinstance(x, np.ndarray) and x.ndim == ndim and x.shape[0] == n_res:
+            return np.mean(x, axis=0)
+        return x
+
+    try:
+        m = func(*[central(x) for x in operands])
+    except (TypeError, ValueError) as err:
+        warnings.warn(f"Data: plug-in central value f(mean) failed ({err}), using the mean over the resamples")
+        return np.mean(result_rspl, axis=0)
+
+    if np.shape(m) != result_rspl.shape[1:]:
+        warnings.warn(f"Data: plug-in central value has shape {np.shape(m)} but the resamples have shape "
+                      f"{result_rspl.shape[1:]}, using the mean over the resamples")
+        return np.mean(result_rspl, axis=0)
+    return m
+
+
 class Data:
     # The resample type: 'bst': bootstraps (with replacement), 'jkn': leave-1-out jackknife,
     # None: Gaussian error propagation via gvar
     resample_type: str | None
 
-    # central values (arithmetic mean over resamples, gv.mean of gvars, or provided estimate)
+    # central value: direct (reweighted) average of the raw data passed to the constructor or the provided
+    # estimate. For derived Data the plug-in f(mean_1, mean_2, ...). Never recomputed from the resamples.
     _mean: np.ndarray
 
     # resamples of the raw data; None when resample_type is None (gvar mode)
@@ -60,8 +100,8 @@ class Data:
     # for error of error analysis a inner bootstrap is executed using this number of samples
     Nbst_inner: int = 100
 
-    # determine whether DATA.mean recomputes the mean over resamples
-    # or simply returns the ._mean
+    # no effect since .mean always returns the stored ._mean, kept for backwards compatibility
+    # (argument, attribute and hdf5 field)
     locked_mean: bool = False
 
     # =================================================================================================================
@@ -76,8 +116,9 @@ class Data:
             param:
                 - resample_type: str | None,            'bst', 'jkn', or None for Gaussian error propagation
                 - data: np.ndarray,                     numpy array of the raw data which becomes resampled
-                - mean: np.ndarray|Number|None,         estimate of the central value. If None will be estimated
-                                                        from data using arithmetic mean (default: None)
+                - mean: np.ndarray|Number|None,         estimate of the central value. If None it is the direct
+                                                        (reweighted) average of data, sum(w x)/sum(w), over all
+                                                        configurations (default: None)
                 - rwf: np.ndarray|None,                 reweighting factors; not supported in gvar mode (default: None)
                 - Nresample: int|None,                  Number of resamples; required if resample_type=='bst'
                 - blocksize: int|None,                  Block size; in gvar mode blocks before computing mean/std
@@ -101,14 +142,15 @@ class Data:
             self._rwf_rspl = None
             self.Nresample = None
 
+            m = Data._direct_mean(data, rwf)
             if blocksize is not None:
-                blocked_data, _ = Data.blocking(data=data, blocksize=blocksize, rwf=rwf)
-                m = np.mean(blocked_data, axis=0)
+                blocked_data, blocked_rwf = Data.blocking(data=data, blocksize=blocksize, rwf=rwf)
+                if blocked_rwf is not None:
+                    blocked_data = blocked_data / np.mean(blocked_rwf)
                 s = np.std(blocked_data, axis=0, ddof=1) / np.sqrt(blocked_data.shape[0])
             else:
                 if rwf is not None:
                     data = data * rwf[:, *(np.newaxis,) * len(data.shape[1:])] / np.mean(rwf)
-                m = np.mean(data, axis=0)
                 s = np.std(data, axis=0, ddof=1) / np.sqrt(data.shape[0])
 
             if mean is not None:
@@ -135,7 +177,7 @@ class Data:
                                f" - resample_type={resample_type}\n - data={data}")
 
         if mean is None:
-            self._mean = np.mean(self._rspl, axis=0)
+            self._mean = Data._direct_mean(data, rwf)
         else:
             self._mean = mean
 
@@ -189,8 +231,9 @@ class Data:
             param:
                 - resample_type: str,               'bst' or 'jkn' for bootstrap or jackknife respectively
                 - rspl: np.ndarray,                 numpy array of the already resampled data
-                - mean: np.ndarray|Number|None,     estimation of the central value. If None will be estimated
-                                                    from rspl using arithmetic mean (default: None)
+                - mean: np.ndarray|Number|None,     estimation of the central value. If None the arithmetic mean
+                                                    over rspl is used, which is only an estimate since the raw data is
+                                                    not available (default: None)
                 - rwf_rspl: np.ndarray|None,        resampled reweighting factors (default: None)
                 - Ndata: int|None,                  Number of raw data points used for this resample (default: None)
                 - Nresample: int|None,              Number of resamples; may be deduced from rspl.shape[0] (default: None)
@@ -564,6 +607,16 @@ class Data:
     # =================================================================================================================
 
     @staticmethod
+    def _direct_mean(data: np.ndarray, rwf: np.ndarray | None = None) -> np.ndarray | Number:
+        r"""
+            Direct estimate of the central value from the raw data, all configurations, no blocking:
+            sum_i w_i x_i / sum_i w_i with reweighting factors, the arithmetic mean without.
+        """
+        if rwf is None:
+            return np.mean(data, axis=0)
+        return np.tensordot(rwf, data, axes=(0, 0)) / np.sum(rwf)
+
+    @staticmethod
     def blocking(data: np.ndarray, blocksize: int, rwf: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray | None]:
         Ncfg: int = data.shape[0]
         Nblock: int = Ncfg // blocksize
@@ -760,13 +813,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=self._rspl + other,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.add, new._rspl, *(self, other))
+            return new
         raise NotImplementedError
 
     def __radd__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -790,13 +845,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=other + self._rspl,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.add, new._rspl, *(other, self))
+            return new
         raise NotImplementedError
 
     def __iadd__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -817,8 +874,9 @@ class Data:
             self._rspl += other._rspl
             self._mean += other._mean
         elif isinstance(other, (np.ndarray, Number)):
+            mean_before = self._mean
             self._rspl += other
-            self._mean = np.mean(self._rspl, axis=0)
+            self._mean = _plugin_mean(operator.add, self._rspl, mean_before, other)
         else:
             raise NotImplementedError
         return self
@@ -844,13 +902,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=self._rspl - other,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.sub, new._rspl, *(self, other))
+            return new
         raise NotImplementedError
 
     def __rsub__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -874,13 +934,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=other - self._rspl,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.sub, new._rspl, *(other, self))
+            return new
         raise NotImplementedError
 
     def __isub__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -901,8 +963,9 @@ class Data:
             self._rspl -= other._rspl
             self._mean -= other._mean
         elif isinstance(other, (np.ndarray, Number)):
+            mean_before = self._mean
             self._rspl -= other
-            self._mean = np.mean(self._rspl, axis=0)
+            self._mean = _plugin_mean(operator.sub, self._rspl, mean_before, other)
         else:
             raise NotImplementedError
         return self
@@ -928,13 +991,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=self._rspl * other,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.mul, new._rspl, *(self, other))
+            return new
         raise NotImplementedError
 
     def __rmul__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -958,13 +1023,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=other * self._rspl,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.mul, new._rspl, *(other, self))
+            return new
         raise NotImplementedError
 
     def __imul__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -985,8 +1052,9 @@ class Data:
             self._rspl *= other._rspl
             self._mean *= other._mean
         elif isinstance(other, (np.ndarray, Number)):
+            mean_before = self._mean
             self._rspl *= other
-            self._mean = np.mean(self._rspl, axis=0)
+            self._mean = _plugin_mean(operator.mul, self._rspl, mean_before, other)
         else:
             raise NotImplementedError
         return self
@@ -1012,13 +1080,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=self._rspl / other,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.truediv, new._rspl, *(self, other))
+            return new
         raise NotImplementedError
 
     def __rtruediv__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -1042,13 +1112,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=other / self._rspl,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.truediv, new._rspl, *(other, self))
+            return new
         raise NotImplementedError
 
     def __itruediv__(self, other: 'Data | np.ndarray | Number') -> 'Data':
@@ -1069,8 +1141,9 @@ class Data:
             self._rspl /= other._rspl
             self._mean /= other._mean
         elif isinstance(other, (np.ndarray, Number)):
+            mean_before = self._mean
             self._rspl /= other
-            self._mean = np.mean(self._rspl, axis=0)
+            self._mean = _plugin_mean(operator.truediv, self._rspl, mean_before, other)
         else:
             raise NotImplementedError
         return self
@@ -1096,13 +1169,15 @@ class Data:
                 Nresample=self.Nresample,
             )
         elif isinstance(other, (np.ndarray, Number)):
-            return Data.import_resamples(
+            new = Data.import_resamples(
                 resample_type=self.resample_type,
                 rspl=self._rspl ** other,
                 rwf_rspl=self._rwf_rspl,
                 Ndata=self.Ndata,
                 Nresample=self.Nresample,
             )
+            new._mean = _plugin_mean(operator.pow, new._rspl, *(self, other))
+            return new
         raise NotImplementedError
 
     def __neg__(self) -> 'Data':
@@ -1222,15 +1297,6 @@ class Data:
 
     @property
     def mean(self) -> np.ndarray | Number:
-        if self.locked_mean:
-            return self._mean
-
-        if self.resample_type is None:
-            # Always derive from _gvar to stay consistent with propagated operations
-            self._mean = gv.mean(self._gvar)
-            return self._mean
-
-        self._mean = np.mean(self._rspl, axis=0)
         return self._mean
 
     @mean.setter
@@ -1266,6 +1332,10 @@ class Data:
             self._gvar = gv.gvar(self._mean, self.serr)
 
     @property
+    def nanmean(self) -> np.ndarray | Number:
+        return np.nanmean(self._rspl, axis=0)
+
+    @property
     def serr(self) -> np.ndarray | Number:
         if self.resample_type is None:
             return gv.sdev(self._gvar)
@@ -1277,6 +1347,16 @@ class Data:
         else:
             raise NotImplementedError(f"serr not implemented for resample_type={self.resample_type}")
         return self._serr
+
+    @property
+    def nanserr(self) -> np.ndarray | Number:
+        if self.resample_type == 'jkn':
+            n = np.count_nonzero(~np.isnan(self._rspl), axis=0)
+            return np.sqrt(n - 1) * np.nanstd(self._rspl, axis=0)
+        elif self.resample_type == 'bst':
+            return np.nanstd(self._rspl, axis=0, ddof=1)
+        else:
+            raise NotImplementedError(f"serr not implemented for resample_type={self.resample_type}")
 
     @property
     def cov(self) -> np.ndarray:
@@ -1424,9 +1504,10 @@ class Data:
             w^{(k)} = (W - w_k)/(N-1) stored in _rwf_rspl. Without reweighting (w_k = 1) they reduce to
             c_k = (N-1)/(N-bin_size).
 
-            mu is the full-sample estimate: the locked mean if locked_mean is set, otherwise the jackknife
-            average weighted by w^{(k)}, mu = \sum_k w^{(k)} x[k] / \sum_k w^{(k)}, which reproduces the
-            reweighted mean exactly for primary observables (and is the plain average without reweighting).
+            mu is the full-sample estimate, the stored mean (the reweighted direct average for primary
+            observables). Data deserialized from files written before the mean was stored as the direct
+            average carry the mean over the resamples instead, which differs from it by O(1/N^2) with
+            reweighting.
 
             Configurations beyond the last full bin (N % bin_size) are dropped. If reweighting factors are
             present, the binned jackknife of the reweighting factors, (W - W_B)/(N - bin_size), is attached.
@@ -1455,10 +1536,7 @@ class Data:
 
         rwf_rspl: np.ndarray = self._rwf_rspl if self._rwf_rspl is not None else np.ones(N)
 
-        if self.locked_mean:
-            mu = self.mean
-        else:
-            mu = np.tensordot(rwf_rspl, self.rspl, axes=(0, 0)) / np.sum(rwf_rspl)
+        mu = self.mean
 
         W_minus_w: np.ndarray = (N - 1) * rwf_rspl    # W - w_k
         W: float = N * np.mean(rwf_rspl)
@@ -1717,10 +1795,21 @@ class Data:
         elif isinstance(value, (np.ndarray, Number)):
             if isinstance(idx, tuple):
                 self._rspl[:, *idx] = value
-                self._mean = np.mean(self._rspl, axis=0)
+                sub = self._rspl[:, *idx]
             else:
                 self._rspl[:, idx] = value
+                sub = self._rspl[:, idx]
+
+            if not isinstance(self._mean, np.ndarray):
                 self._mean = np.mean(self._rspl, axis=0)
+            else:
+                value_arr = np.asarray(value)
+                has_resample_axis = value_arr.ndim == sub.ndim and value_arr.shape[0] == self.Nresample
+                central = np.mean(value_arr, axis=0) if has_resample_axis else value
+                if isinstance(idx, tuple):
+                    self._mean[*idx] = central
+                else:
+                    self._mean[idx] = central
         else:
             raise ValueError(f"Setting requires Data, np.ndarray, or Number but is: {type(value)}")
 
@@ -1825,9 +1914,11 @@ class Data:
         result: np.ndarray = ufunc(*args, **kwargs)
 
         if isinstance(result, np.ndarray):
+            kwargs_mean = {k: v for k, v in kwargs.items() if k != 'out'}
             return Data.import_resamples(
                 resample_type=resample_type,
                 rspl=result,
+                mean=_plugin_mean(lambda *a: ufunc(*a, **kwargs_mean), result, *inputs),
                 # No information on _rwf_rspl provided,
                 rwf_rspl=rwf_rspl,
                 Ndata=Ndata,
@@ -1874,6 +1965,15 @@ class Data:
         unwrapped_args = unwrap(args)
         unwrapped_kwargs = unwrap(kwargs)
 
+        def unwrap_mean(x: Any) -> Any:
+            if isinstance(x, Data):
+                return x._mean
+            elif isinstance(x, (tuple, list)):
+                return type(x)(unwrap_mean(i) for i in x)
+            elif isinstance(x, dict):
+                return {k: unwrap_mean(v) for k, v in x.items()}
+            return x
+
         # ---- gvar mode ----
         if gvar_modes and all(gvar_modes):
             ndata = next((a.Ndata for a in args if isinstance(a, Data) and a.Ndata is not None), None)
@@ -1904,6 +2004,7 @@ class Data:
             return Data.import_resamples(
                 resample_type=resample_type,
                 rspl=result,
+                mean=_plugin_mean(lambda: func(*unwrap_mean(args), **unwrap_mean(kwargs)), result),
                 Nresample=Nresample,
             )
         if isinstance(result, Number):

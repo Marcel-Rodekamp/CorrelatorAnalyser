@@ -293,9 +293,9 @@ class TestJackknife:
         # we expect 
         # 0.01 / 200 = 5e-5 
         # deviation or smaller
-        np.testing.assert_allclose(d.mean, expected, rtol=5e-5)
-        # To double check we also compare to the exact mean 
-        np.testing.assert_allclose(d.mean, np.mean(d.rspl, axis=0), rtol=1e-15)
+        np.testing.assert_allclose(np.mean(d.rspl, axis=0), expected, rtol=5e-5)
+        # The stored mean is the direct reweighted average of the raw data, not the mean over the resamples
+        np.testing.assert_allclose(d.mean, expected, rtol=1e-14)
 
     def test_jkn_rwf_differs_from_plain(self, jkn, jkn_rwf):
         assert not np.allclose(jkn.mean, jkn_rwf.mean)
@@ -557,10 +557,9 @@ class TestCovariance:
         off_diag = cov - np.diag(np.diag(cov))
         assert np.any(np.abs(off_diag) > 1e-14)
 
-    def test_gvar_cov_raises_when_uncorrelated(self, gvar_uncorrelated):
-        """Constructing Data from raw data yields diagonal-only gvars — .cov must raise."""
-        with pytest.raises(RuntimeError, match="cross-covariance"):
-            _ = gvar_uncorrelated.cov
+    def test_gvar_cov_diagonal_when_uncorrelated(self, gvar_uncorrelated):
+        """Constructing Data from raw data yields diagonal-only gvars — .cov is the diagonal serr**2."""
+        np.testing.assert_allclose(gvar_uncorrelated.cov, np.diag(gvar_uncorrelated.serr ** 2), rtol=1e-12)
 
     def test_gvar_cov_raises_for_scalar_gvar(self, raw):
         d = Data(resample_type=None, data=raw[:, 0])  # 1D → scalar gvar
@@ -816,10 +815,10 @@ class TestProperties:
 
     # ── mean behaviour ────────────────────────────────────────────────────────
 
-    def test_mean_recomputed_when_not_locked(self, raw):
+    def test_mean_not_recomputed_from_resamples(self, raw):
         d = Data(resample_type="jkn", data=raw)
         d._rspl += 100.0
-        np.testing.assert_allclose(d.mean, raw.mean(axis=0) + 100.0, rtol=1e-15)
+        np.testing.assert_allclose(d.mean, raw.mean(axis=0), rtol=1e-15)
 
     def test_mean_locked(self, raw):
         fixed = np.ones(T) * 42.0
@@ -1285,9 +1284,8 @@ class TestSerialization:
         d2 = self._roundtrip(gvar_uncorrelated)
         assert np.all(d2.mean == gvar_uncorrelated.mean)
         assert np.all(d2.serr == gvar_uncorrelated.serr)
-        # must still raise on .cov since it's diagonal-only
-        with pytest.raises(RuntimeError):
-            _ = d2.cov
+        # diagonal-only gvars give the diagonal covariance
+        np.testing.assert_allclose(d2.cov, np.diag(d2.serr ** 2), rtol=1e-12)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

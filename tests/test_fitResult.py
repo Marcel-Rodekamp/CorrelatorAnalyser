@@ -193,10 +193,10 @@ class TestConstruction:
         assert fr.Ndata == 10
 
     def test_ndata_correct_for_2d_abscissa(self):
-        """Ndata = prod(shape) for a 2-D abscissa (e.g. a lattice time-momentum grid)."""
-        x  = np.ones((4, 5))
-        fr = FitResult(abscissa=x)
-        assert fr.Ndata == 20
+        """Ndata = length of the data axis (axis 0), further axes are coordinates (e.g. time and momentum)."""
+        for shape, expected in [((4, 5), 4), ((5, 4), 5), ((3, 7), 3)]:
+            fr = FitResult(abscissa=np.ones(shape))
+            assert fr.Ndata == expected
 
     def test_resample_data_containers_allocated_on_construction(self):
         """

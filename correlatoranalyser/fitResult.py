@@ -245,13 +245,19 @@ class FitResult:
 
     @property
     def Ndata(self) -> int:
-        """Number of fit data points, inferred from the abscissa shape."""
+        """
+        Number of fit data points: the length of the data axis (axis 0) of the abscissa, which must match
+        ordinate.shape[0] in every fit. Further axes are coordinates and do not count.
+        """
         if self.abscissa is None:
             raise RuntimeError(
                 "Cannot determine Ndata: abscissa has not been set."
             )
         #return int(np.prod(self.abscissa.shape))
-        return int( np.max(self.abscissa.shape) )
+        #return int( np.max(self.abscissa.shape) )
+        if len(self.abscissa.shape) == 0:
+            return 1
+        return int(self.abscissa.shape[0])
 
     # ------------------------------------------------------------------
     # Evaluation
