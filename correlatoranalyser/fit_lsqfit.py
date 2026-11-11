@@ -10,6 +10,7 @@ import warnings
 from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
+from .fit_helper import _attach_gamma_response
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # =============================================================================
@@ -236,6 +237,7 @@ def fit_lsqfit(
             raise res["error"]
 
         fit_result.import_from_lsqfit(nlf=res["nlf"], cov=ordinate.cov, W = W)
+        _attach_gamma_response(fit_result, ordinate, W, prior, model=model, abscissa=x_cv)
 
     if not resample_fit:
         return fit_result

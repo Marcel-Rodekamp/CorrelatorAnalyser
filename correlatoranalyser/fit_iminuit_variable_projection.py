@@ -8,6 +8,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 
+from .fit_helper import _attach_gamma_response
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _jacobian_fd, _resample_priors, _get_prior_seed
 
 # =============================================================================
@@ -556,6 +557,7 @@ def fit_iminuit(
             W     = W,
             Ndata=int(np.prod(ordinate.shape))
         )
+        _attach_gamma_response(fit_result, ordinate, W, prior, model=model, abscissa=x_cv)
 
     if not resample_fit:
         return fit_result

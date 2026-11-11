@@ -2,6 +2,7 @@ import numpy as np
 
 from .data import Data
 from .fitResult import FitResult
+from .fit_helper import _attach_gamma_response
 from .fit_helper import _get_abscissa, _compute_cov_inv
 
 # =============================================================================
@@ -166,6 +167,7 @@ def linear_regression(
             cov             = ordinate.cov,
             nres            = None,
         )
+        _attach_gamma_response(fit_result, ordinate, W_cv, jacobian=X_cv.T, names=list(parameter_names))
 
     if not resample_fit:
         return fit_result

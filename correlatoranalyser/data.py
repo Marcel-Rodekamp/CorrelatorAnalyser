@@ -7,6 +7,11 @@ import h5py as h5
 import gvar as gv
 
 from typing import Union, Self, Any, Callable
+from collections.abc import Sequence
+
+from .autocorrelation import TauInt
+from .gamma import GammaAnalysis, analyse, make_block, merge_blocks
+from .gamma import load as gamma_load, save as gamma_save
 Number = Union[int, float, complex, np.floating]
 Real   = Union[int, float]
 
@@ -104,6 +109,15 @@ class Data:
     # (argument, attribute and hdf5 field)
     locked_mean: bool = False
 
+    # Gamma-method error analysis (Wolff, hep-lat/0306017), only with resample_type=None, see gamma.py
+    use_gamma: bool = False
+
+    # raw primary data of a Gamma-mode Data, block id -> gamma.GammaBlock; None unless use_gamma
+    _gamma_blocks: dict | None = None
+
+    # factor S of the automatic windowing procedure, Wolff Eq. (51)
+    s_tau: float = 1.5
+
     # =================================================================================================================
     # Constructor
     # =================================================================================================================
@@ -111,7 +125,8 @@ class Data:
     def __init__(self, resample_type: str | None, data: np.ndarray,
                  mean: np.ndarray | Number | None = None, rwf: np.ndarray | None = None,
                  Nresample: int | None = None, blocksize: int | None = None,
-                 tag: str | None = None, locked_mean: bool = False):
+                 tag: str | None = None, locked_mean: bool = False, use_gamma: bool = False,
+                 ensemble: str = "default", replica_lengths: Sequence[int] | None = None, s_tau: float = 1.5):
         r"""
             param:
                 - resample_type: str | None,            'bst', 'jkn', or None for Gaussian error propagation
@@ -124,6 +139,14 @@ class Data:
                 - blocksize: int|None,                  Block size; in gvar mode blocks before computing mean/std
                 - tag: str|None,                        A string describing the data (default: None)
                 - locked_mean: bool,                    Lock mean (ignored in gvar mode) (default: False)
+                - use_gamma: bool,                      Gamma-method errors (Wolff, hep-lat/0306017) in gvar mode;
+                                                        requires resample_type=None, no blocksize. Supports rwf and
+                                                        NaN as missing data (default: False)
+                - ensemble: str,                        Ensemble label; Data of the same ensemble share the Monte
+                                                        Carlo time axis, different ensembles are independent
+                                                        (use_gamma only) (default: "default")
+                - replica_lengths: Sequence[int]|None,  Replica lengths along axis 0 (use_gamma only) (default: None)
+                - s_tau: float,                         Factor S of Wolff Eq. (51) (use_gamma only) (default: 1.5)
         """
         # check that data is numpy array
         if not isinstance(data, np.ndarray):
@@ -133,6 +156,25 @@ class Data:
         self.locked_mean = locked_mean
         self.Ndata = data.shape[0]
         self.blocksize = blocksize
+
+        # ---- Gamma-method mode ----
+        if use_gamma:
+            if resample_type is not None:
+                raise ValueError("Data: use_gamma=True requires resample_type=None")
+            if blocksize is not None:
+                raise ValueError("Data: use_gamma=True does not support blocksize")
+            self.resample_type = None
+            self._rspl = None
+            self._rwf_rspl = None
+            self.Nresample = None
+            self.use_gamma = True
+            self.s_tau = s_tau
+            self._gvar, self._gamma_blocks = make_block(data, rwf, ensemble, replica_lengths)
+            self._mean = gv.mean(self._gvar)
+            if mean is not None:
+                self._gvar = self._gvar + (np.asarray(mean, dtype=np.float64) - self._mean)
+                self._mean = mean
+            return
 
         # ---- Gaussian error propagation mode ----
         if resample_type is None:
@@ -469,6 +511,7 @@ class Data:
             else:
                 new._gvar = gv.gvar(0.0, 0.0)
             new._mean = gv.mean(new._gvar)
+            Data._copy_gamma_flags(other, new)
         else:
             new._gvar = None
             if other._rwf_rspl is None:
@@ -554,6 +597,7 @@ class Data:
             else:
                 new._gvar = gv.gvar(float(value), 0.0)
             new._mean = gv.mean(new._gvar)
+            Data._copy_gamma_flags(other, new)
 
         else:
             new._gvar = None
@@ -584,6 +628,10 @@ class Data:
         new.Nresample = self.Nresample
         new.blocksize = self.blocksize
         new.locked_mean = self.locked_mean
+        if self.use_gamma:
+            new.use_gamma = True
+            new._gamma_blocks = dict(self._gamma_blocks)
+            new.s_tau = self.s_tau
 
         if self.resample_type is None:
             # gvar mode — np.copy keeps the same gvar primary variables (correlations preserved)
@@ -754,6 +802,63 @@ class Data:
         return _rng.integers(0, self.Ndata, size=(self.Nresample, self.Ndata))
 
     # =================================================================================================================
+    # Gamma-method mode
+    # =================================================================================================================
+
+    @staticmethod
+    def _inherit_gamma(new: 'Data', *operands: Any) -> 'Data':
+        r"""
+            Attach the merged Gamma blocks of the gvar-mode operands to new; no-op if no operand uses the Gamma method.
+            param:
+                - new: Data,        result of the operation (modified in place)
+                - operands: Any,    operands of the operation
+        """
+        blocks = merge_blocks(operands)
+        if blocks is not None:
+            new.use_gamma = True
+            new._gamma_blocks = blocks
+            new.s_tau = next(op.s_tau for op in operands if isinstance(op, Data) and op.use_gamma)
+        return new
+
+    @staticmethod
+    def _copy_gamma_flags(other: 'Data', new: 'Data') -> 'Data':
+        r"""
+            Mark new as Gamma-mode Data without primaries if other is in Gamma mode (used by the *_like factories).
+            param:
+                - other: Data,      source Data
+                - new: Data,        created Data (modified in place)
+        """
+        if other.use_gamma:
+            new.use_gamma = True
+            new._gamma_blocks = {}
+            new.s_tau = other.s_tau
+        return new
+
+    def _gamma_analysis(self, full: bool) -> GammaAnalysis:
+        r"""
+            Gamma-method analysis of this Data, see gamma.analyse.
+            param:
+                - full: bool,       full covariance (True) or variance only (False)
+        """
+        return analyse(self._gvar, self._gamma_blocks, self.s_tau, full)
+
+    @property
+    def tau_int(self) -> dict[str, TauInt]:
+        r"""
+            Gamma-method analysis per ensemble (use_gamma only): integrated autocorrelation times, windows and the
+            Monte Carlo part of the error (mean_err) of every component; mean is the central value of this Data.
+        """
+        if not self.use_gamma:
+            raise RuntimeError("Data.tau_int requires use_gamma=True")
+        shape = self.shape
+        out = {}
+        for name, tau in self._gamma_analysis(full=False).tau.items():
+            fields = {k: np.asarray(v).reshape(np.shape(v)[:-1] + shape) for k, v in tau._asdict().items()}
+            fields["mean"] = np.asarray(self._mean)
+            out[name] = TauInt(**fields)
+        return out
+
+    # =================================================================================================================
     # Internal checks and verification
     # =================================================================================================================
 
@@ -797,9 +902,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(self._gvar + other._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar + other._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(self._gvar + other, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar + other, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -829,9 +934,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(other._gvar + self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other._gvar + self._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(other + self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other + self._gvar, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -867,7 +972,7 @@ class Data:
             else:
                 raise NotImplementedError
             self._mean = gv.mean(self._gvar)
-            return self
+            return Data._inherit_gamma(self, self, other)
 
         self.__check_other(other)
         if isinstance(other, Data):
@@ -886,9 +991,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(self._gvar - other._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar - other._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(self._gvar - other, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar - other, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -918,9 +1023,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(other._gvar - self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other._gvar - self._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(other - self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other - self._gvar, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -956,7 +1061,7 @@ class Data:
             else:
                 raise NotImplementedError
             self._mean = gv.mean(self._gvar)
-            return self
+            return Data._inherit_gamma(self, self, other)
 
         self.__check_other(other)
         if isinstance(other, Data):
@@ -975,9 +1080,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(self._gvar * other._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar * other._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(self._gvar * other, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar * other, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -1007,9 +1112,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(other._gvar * self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other._gvar * self._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(other * self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other * self._gvar, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -1045,7 +1150,7 @@ class Data:
             else:
                 raise NotImplementedError
             self._mean = gv.mean(self._gvar)
-            return self
+            return Data._inherit_gamma(self, self, other)
 
         self.__check_other(other)
         if isinstance(other, Data):
@@ -1064,9 +1169,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(self._gvar / other._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar / other._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(self._gvar / other, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar / other, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -1096,9 +1201,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(other._gvar / self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other._gvar / self._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(other / self._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(other / self._gvar, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -1134,7 +1239,7 @@ class Data:
             else:
                 raise NotImplementedError
             self._mean = gv.mean(self._gvar)
-            return self
+            return Data._inherit_gamma(self, self, other)
 
         self.__check_other(other)
         if isinstance(other, Data):
@@ -1153,9 +1258,9 @@ class Data:
             if isinstance(other, Data):
                 if other.resample_type is not None:
                     raise ValueError("Cannot combine gvar-mode Data with resample-mode Data")
-                return Data.import_gvar(self._gvar ** other._gvar, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar ** other._gvar, Ndata=self.Ndata), self, other)
             elif isinstance(other, (np.ndarray, Number)):
-                return Data.import_gvar(self._gvar ** other, Ndata=self.Ndata)
+                return Data._inherit_gamma(Data.import_gvar(self._gvar ** other, Ndata=self.Ndata), self, other)
             raise NotImplementedError
 
         self.__check_other(other)
@@ -1182,7 +1287,7 @@ class Data:
 
     def __neg__(self) -> 'Data':
         if self.resample_type is None:
-            return Data.import_gvar(-self._gvar, Ndata=self.Ndata)
+            return Data._inherit_gamma(Data.import_gvar(-self._gvar, Ndata=self.Ndata), self)
 
         return Data.import_resamples(
             resample_type=self.resample_type,
@@ -1328,7 +1433,9 @@ class Data:
             else:
                 raise ValueError(f"Setting mean with value ({type(value)}) is prohibited")
 
-        if self.resample_type is None:
+        if self.use_gamma:
+            self._gvar = self._gvar + (np.asarray(self._mean, dtype=np.float64) - gv.mean(self._gvar))
+        elif self.resample_type is None:
             self._gvar = gv.gvar(self._mean, self.serr)
 
     @property
@@ -1337,6 +1444,9 @@ class Data:
 
     @property
     def serr(self) -> np.ndarray | Number:
+        if self.use_gamma:
+            serr = np.sqrt(self._gamma_analysis(full=False).cov).reshape(self.shape)
+            return float(serr) if serr.ndim == 0 else serr
         if self.resample_type is None:
             return gv.sdev(self._gvar)
 
@@ -1365,6 +1475,8 @@ class Data:
                 raise RuntimeError(
                     "Covariance requires a 1D array of gvar objects, "
                     f"but _gvar has type {type(self._gvar)} / shape {getattr(self._gvar, 'shape', '(scalar)')}.")
+            if self.use_gamma:
+                return self._gamma_analysis(full=True).cov
             cov_mat = gv.evalcov(self._gvar)
             # Check for actual cross-covariance (off-diagonal entries)
             # off_diag = cov_mat - np.diag(np.diag(cov_mat))
@@ -1406,6 +1518,10 @@ class Data:
             if not isinstance(self._gvar, np.ndarray) or self._gvar.ndim != 1:
                 raise RuntimeError(
                     "Correlation requires a 1D array of gvar objects.")
+            if self.use_gamma:
+                cov_mat = self.cov
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    return cov_mat / np.outer(np.sqrt(np.diag(cov_mat)), np.sqrt(np.diag(cov_mat)))
             cov_mat = gv.evalcov(self._gvar)
             off_diag = cov_mat - np.diag(np.diag(cov_mat))
             if not np.any(off_diag):
@@ -1564,7 +1680,9 @@ class Data:
         if self.tag is not None:
             s += f"({self.tag})"
 
-        if self.resample_type is None:
+        if self.use_gamma:
+            s += "[gamma"
+        elif self.resample_type is None:
             s += "[gvar"
         else:
             s += f"[{self.resample_type}"
@@ -1602,6 +1720,11 @@ class Data:
         param:
             - correlated: bool,  if True (resample mode only) include the full covariance matrix (default: False)
         """
+        if self.use_gamma:
+            if correlated and self.ndim == 1:
+                return gv.gvar(self.mean, self.cov)
+            return gv.gvar(self.mean, self.serr)
+
         if self.resample_type is None:
             return self._gvar
 
@@ -1627,7 +1750,12 @@ class Data:
         else:
             grp = h5f.create_group(node)
 
-        if self.resample_type is None:
+        if self.use_gamma:
+            grp.create_dataset("mode", data="gamma")
+            grp.create_dataset("mean", data=self._mean)
+            grp.create_dataset("s_tau", data=self.s_tau)
+            gamma_save(grp, self._gvar, self._gamma_blocks)
+        elif self.resample_type is None:
             # gvar mode: use gv.dumps to preserve all correlations
             grp.create_dataset("mode", data="gvar")
             grp.create_dataset("mean", data=self._mean)
@@ -1678,7 +1806,16 @@ class Data:
         else:
             mode = "resample"
 
-        if mode == "gvar":
+        if mode == "gamma":
+            new.resample_type = None
+            new._rspl = None
+            new._rwf_rspl = None
+            new.Nresample = None
+            new.use_gamma = True
+            new.s_tau = float(grp["s_tau"][()])
+            new._gvar, new._gamma_blocks = gamma_load(grp)
+            new._mean = grp["mean"][()]
+        elif mode == "gvar":
             new.resample_type = None
             new._rspl = None
             new._rwf_rspl = None
@@ -1718,7 +1855,7 @@ class Data:
                     result_gvar = self._gvar[idx]
             else:
                 raise IndexError("Cannot index scalar gvar Data")
-            return Data.import_gvar(result_gvar, Ndata=self.Ndata)
+            return Data._inherit_gamma(Data.import_gvar(result_gvar, Ndata=self.Ndata), self)
 
         if isinstance(idx, tuple):
             if (any((item is None) for item in idx)) and not isinstance(self._mean, np.ndarray) and hasattr(self,
@@ -1775,6 +1912,7 @@ class Data:
                 raise ValueError(f"Setting requires Data, np.ndarray, or Number but is: {type(value)}")
 
             self._mean = gv.mean(self._gvar)
+            Data._inherit_gamma(self, self, value)
             return
 
         if isinstance(value, Data):
@@ -1876,7 +2014,7 @@ class Data:
 
             ndata = next((inp.Ndata for inp in data_inputs if inp.Ndata is not None), None)
             if isinstance(result, np.ndarray) or hasattr(result, 'sdev'):
-                return Data.import_gvar(result, Ndata=ndata)
+                return Data._inherit_gamma(Data.import_gvar(result, Ndata=ndata), *data_inputs)
             return result
 
         # ---- resample mode ----
@@ -1945,11 +2083,13 @@ class Data:
         Nresamples: list = []
         Ndatas: list = []
         gvar_modes: list = []
+        gvar_data: list = []
 
         def unwrap(x: Any) -> Any:
             if isinstance(x, Data):
                 gvar_modes.append(x.resample_type is None)
                 if x.resample_type is None:
+                    gvar_data.append(x)
                     return x._gvar
                 else:
                     resample_types.append(x.resample_type)
@@ -1979,7 +2119,7 @@ class Data:
             ndata = next((a.Ndata for a in args if isinstance(a, Data) and a.Ndata is not None), None)
             result = func(*unwrapped_args, **unwrapped_kwargs)
             if isinstance(result, np.ndarray) or hasattr(result, 'sdev'):
-                return Data.import_gvar(result, Ndata=ndata)
+                return Data._inherit_gamma(Data.import_gvar(result, Ndata=ndata), *gvar_data)
             return result
 
         if len(gvar_modes) > 1 and not all(gvar_modes):
@@ -2032,7 +2172,7 @@ def mean(a: Data, axis=None, dtype=None, out=None, keepdims=_NoValue, *, where=_
 
         # If we averaged away all axes the result is a gvar scalar — still wrap it
         if isinstance(result, np.ndarray) or hasattr(result, 'sdev'):
-            return Data.import_gvar(result, Ndata=a.Ndata)
+            return Data._inherit_gamma(Data.import_gvar(result, Ndata=a.Ndata), a)
         return result
 
     if isinstance(axis, int):

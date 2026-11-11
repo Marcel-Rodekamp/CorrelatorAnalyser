@@ -9,6 +9,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 
+from .fit_helper import _attach_gamma_response
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # Cost-function builders — plain iminuit path
@@ -696,6 +697,7 @@ def fit_adam_iminuit_hybrid(
         # fit_result.import_from_adam(
         #     cost_history = res["adam"]["cost_history"]
         # )
+        _attach_gamma_response(fit_result, ordinate, W, prior, model=model, abscissa=x_cv)
 
     if not resample_fit:
         return fit_result

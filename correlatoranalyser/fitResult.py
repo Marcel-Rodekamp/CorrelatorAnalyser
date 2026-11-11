@@ -299,6 +299,10 @@ class FitResult:
                 rs_params = {k: v.rspl[nres] for k, v in self.params.items()}
                 out.rspl[nres] = self.fcn(abscissa, rs_params)
 
+        elif self.params and all(v.use_gamma for v in self.params.values()):
+            res = self.fcn(abscissa, {k: v._gvar for k, v in self.params.items()})
+            out = Data._inherit_gamma(Data.import_gvar(g=res, locked_mean=True), *self.params.values())
+
         else:
             cv_params = {k: gv.gvar(v.mean, self.params_hessian_err[k].mean  ) for k, v in self.params.items()}
             res = self.fcn(abscissa, cv_params)

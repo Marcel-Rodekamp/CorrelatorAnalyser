@@ -1,5 +1,6 @@
 import zlib
 
+import gvar as gv
 import numpy as np
 from .data import Data
 from . import prior as _prior
@@ -197,3 +198,149 @@ def _jacobian_fd(model, abscissa, params: dict, rel_step: float = 1e-5) -> np.nd
         J[i]            = (np.asarray(model(abscissa, p_fwd), dtype=float)
                          - np.asarray(model(abscissa, p_bwd), dtype=float)) / (2.0 * h)
     return J
+
+# =============================================================================
+# Gamma-method mode: linear response of the fit parameters
+# =============================================================================
+
+def _model_jacobian_hessian(model, abscissa, params: dict, rel_step: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
+    r"""
+    Jacobian and Hessian of model(abscissa, params) with respect to the parameters.
+
+    Uses model.grad and model.hessian if present, otherwise central finite differences.
+
+    Parameters
+    ----------
+    model : Callable
+        Model function model(abscissa, params).
+    abscissa : Any
+        Abscissa of the fit.
+    params : dict
+        Parameter values; the order of the keys defines the parameter axis.
+    rel_step : float
+        Relative step of the finite difference of the Jacobian.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        J of shape (Np, Ny) and Hm of shape (Np, Np, Ny).
+    """
+    keys = list(params)
+
+    def jacobian(p: dict) -> np.ndarray:
+        """Jacobian (Np, Ny) at p."""
+        if hasattr(model, "grad"):
+            return np.asarray(model.grad(abscissa, p), dtype=float).reshape(len(keys), -1)
+        return _jacobian_fd(model, abscissa, p).reshape(len(keys), -1)
+
+    J = jacobian(params)
+    if hasattr(model, "grad") and hasattr(model, "hessian"):
+        return J, np.asarray(model.hessian(abscissa, params), dtype=float).reshape(len(keys), len(keys), -1)
+    Hm = np.empty((len(keys), len(keys), J.shape[1]))
+    for i, key in enumerate(keys):
+        h = rel_step * max(abs(params[key]), 1.0)
+        p_fwd = dict(params)
+        p_fwd[key] += h
+        p_bwd = dict(params)
+        p_bwd[key] -= h
+        Hm[i] = (jacobian(p_fwd) - jacobian(p_bwd)) / (2.0 * h)
+    return J, 0.5 * (Hm + Hm.transpose(1, 0, 2))
+
+
+def _prior_mixed_derivative(p: Prior, theta: float) -> float:
+    r"""
+    Mixed derivative :math:`\partial^2 \chi^2_\mathrm{prior} / \partial\theta\,\partial\mu` of one prior term.
+
+    Parameters
+    ----------
+    p : Prior
+        Prior with chi2 contribution ((h(theta) - mean) / sdev)^2, h = id, log or exp.
+    theta : float
+        Parameter value.
+
+    Returns
+    -------
+    float
+        -2 h'(theta) / sdev^2.
+    """
+    if p.dist == "normal":
+        h_prime = 1.0
+    elif p.dist == "log-normal":
+        h_prime = 1.0 / theta
+    else:
+        h_prime = float(np.exp(theta))
+    return -2.0 * h_prime / p.sdev**2
+
+
+def _attach_gamma_response(
+    fit_result,
+    ordinate: Data,
+    W: np.ndarray,
+    prior: dict | None = None,
+    model=None,
+    abscissa=None,
+    jacobian: np.ndarray | None = None,
+    names: list[str] | None = None,
+) -> None:
+    r"""
+    Replace the central-fit parameters by Gamma-mode Data that depend linearly on the ordinate (use_gamma only).
+
+    At the minimum of :math:`\chi^2 = r^T W r + \chi^2_\mathrm{prior}`, r = y - f(p), the implicit function theorem
+    gives :math:`\partial p / \partial \bar y = H^{-1}\, 2 J W` and
+    :math:`\partial p / \partial \mu_k = -H^{-1} \partial^2\chi^2_\mathrm{prior} / \partial p\, \partial \mu_k`, with
+    the Hessian :math:`H = 2 J W J^T - 2 \sum_n \partial^2 f_n (W r)_n + \partial^2 \chi^2_\mathrm{prior}`. W is held
+    fixed. The parameters become :math:`\hat p + (\partial p/\partial \bar y)(y - \bar y) + \sum_k (\partial p /
+    \partial \mu_k)(\mu_k - \bar\mu_k)` with y the Gamma-mode gvars of the ordinate and :math:`\mu_k` gvars of the
+    prior centres; their errors and autocorrelation times then follow from the Gamma method. No-op unless
+    ordinate.use_gamma.
+
+    Parameters
+    ----------
+    fit_result : FitResult
+        Result of the central-value fit, params are replaced in place.
+    ordinate : Data
+        Fitted data.
+    W : np.ndarray
+        Weight matrix of the chi2, shape (Ny, Ny).
+    prior : dict | None
+        Priors of the fit.
+    model : Callable | None
+        Model function; required unless jacobian is given.
+    abscissa : Any
+        Abscissa of the central fit.
+    jacobian : np.ndarray | None
+        Jacobian (Np, Ny) of a linear model; replaces model, the model Hessian is zero.
+    names : list[str] | None
+        Parameter order of jacobian; default the keys of fit_result.params.
+    """
+    if not getattr(ordinate, "use_gamma", False):
+        return
+    names = list(fit_result.params) if names is None else list(names)
+    p_hat = {k: float(fit_result.params[k].mean) for k in names}
+    y_bar = np.asarray(ordinate.mean, dtype=float).ravel()
+    W = np.asarray(W, dtype=float)
+
+    if jacobian is None:
+        J, Hm = _model_jacobian_hessian(model, abscissa, p_hat)
+        r = y_bar - np.asarray(model(abscissa, p_hat), dtype=float).ravel()
+        H = 2.0 * J @ W @ J.T - 2.0 * np.einsum("ijn,n->ij", Hm, W @ r)
+    else:
+        J = np.asarray(jacobian, dtype=float).reshape(len(names), -1)
+        H = 2.0 * J @ W @ J.T
+
+    prior_keys = [k for k in (prior or {}) if k in p_hat]
+    for k in prior_keys:
+        i = names.index(k)
+        H[i, i] += prior[k].hess(p_hat[k])
+    H_inv = np.linalg.inv(H)
+
+    delta_y = np.asarray(ordinate._gvar, dtype=object).ravel() - y_bar
+    params_gvar = np.array([p_hat[k] for k in names], dtype=object) + np.dot(H_inv @ (2.0 * J @ W), delta_y)
+    for k in prior_keys:
+        i = names.index(k)
+        mu = gv.gvar(prior[k].mean, prior[k].sdev)
+        params_gvar = params_gvar - H_inv[:, i] * _prior_mixed_derivative(prior[k], p_hat[k]) * (mu - prior[k].mean)
+
+    for i, k in enumerate(names):
+        param = Data.import_gvar(params_gvar[i], mean=p_hat[k], Ndata=ordinate.Ndata, locked_mean=True)
+        fit_result.params[k] = Data._inherit_gamma(param, ordinate)

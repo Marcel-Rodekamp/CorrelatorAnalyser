@@ -2,6 +2,7 @@ import numpy as np
 
 from .data import Data
 from .fitResult import FitResult
+from .fit_helper import _attach_gamma_response
 from .fit_helper import _get_abscissa, _compute_cov_inv
 
 # =============================================================================
@@ -126,6 +127,9 @@ def fit_constant(
             constant_name   = constant_name,
             cov             = ordinate.cov,
             nres            = None,
+        )
+        _attach_gamma_response(
+            fit_result, ordinate, W_cv, jacobian=np.ones((1, np.size(ordinate.mean))), names=[constant_name]
         )
 
     if not resample_fit:
