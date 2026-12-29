@@ -231,6 +231,11 @@ class FitResult:
         self.RIC:     Data | float | None = None
         self.logGBF:  Data | float | None = None
 
+        # Number of function evaluations as reported by the backend; the definition is
+        # backend dependent, see import_from_iminuit / import_from_lsqfit.
+        # None for closed-form backends (linear regression, constant, THC).
+        self.Neval:   Data | float | None = None
+
         # Initialise Data containers when resample fits are requested.
         if self.has_resamples:
             self.chi2    = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
@@ -830,7 +835,7 @@ class FitResult:
             prior.serialize(grp, node=f"priors/{key}")
 
         # --- fit quality ---
-        for name, val in (("chi2", self.chi2), ("expected_chi2", self.expected_chi2), ("p_value", self.p_value), ("expected_p_value", self.expected_p_value), ("AIC", self.AIC), ("TIC", self.TIC), ("RIC", self.RIC), ("logGBF", self.logGBF)):
+        for name, val in (("chi2", self.chi2), ("expected_chi2", self.expected_chi2), ("p_value", self.p_value), ("expected_p_value", self.expected_p_value), ("AIC", self.AIC), ("TIC", self.TIC), ("RIC", self.RIC), ("logGBF", self.logGBF), ("Neval", self.Neval)):
             if isinstance(val, Data):
                 if name in ("logGBF", "RIC") and val.mean is None:
                     continue    # never filled (e.g. FitResult assembled by hand)
@@ -919,7 +924,7 @@ class FitResult:
             }
 
         # fit quality
-        for name in ("chi2", "expected_chi2", "p_value", "expected_p_value", "AIC", "TIC", "RIC", "logGBF"):
+        for name in ("chi2", "expected_chi2", "p_value", "expected_p_value", "AIC", "TIC", "RIC", "logGBF", "Neval"):
             val = _deserialise_scalar_or_data(grp, name)
             if val is None and name == "TIC":
                 val = _deserialise_scalar_or_data(grp, "expected_AIC")    # name in older files
@@ -1027,6 +1032,27 @@ class FitResult:
             self.TIC.rspl[nres]               = tic
             self.RIC.rspl[nres]               = ric
             self.logGBF.rspl[nres]            = logGBF
+
+    def _store_Neval(self, neval: int, nres: int | None) -> None:
+        """
+        Store the number of function evaluations of one fit.
+
+        Parameters
+        ----------
+        neval : int
+            Number reported by the backend.
+        nres : int | None
+            Resample index.  ``None`` → central-value fit.
+        """
+        if not self.has_resamples:
+            self.Neval = float(neval)
+            return
+        if self.Neval is None:
+            self.Neval = _make_param_data(self.resample_type, self.Nresample)
+        if nres is None:
+            self.Neval.mean = float(neval)
+        else:
+            self.Neval.rspl[nres] = neval
 
     def _init_resample_store(self) -> None:
         """Lazily create the per-resample raw-output list."""
@@ -1211,10 +1237,14 @@ class FitResult:
         # --- fit quality ---
         self._store_fit_quality(minuit.fval, exp_chi2, exp_pval, nres, J=J, cov=cov, W=W, prior=prior)
 
+        # WARNING: Neval is not comparable between backends. minuit.nfcn counts all cost function calls,
+        # including those for numerical derivatives and HESSE, but not the calls of an analytic gradient
+        # (minuit.ngrad). For the hybrid backend the preceding ADAM steps are not included.
+        self._store_Neval(minuit.nfcn, nres)
+
         # --- raw backend object (not serialised) ---
         if nres is None:
-            self.fit_output             = minuit
-            self.number_function_calls  = minuit.nfcn   # for testing
+            self.fit_output = minuit
         else:
             self._init_resample_store()
             self.fit_output_rspl[nres] = minuit
@@ -1309,10 +1339,14 @@ class FitResult:
             float(nlf.chi2), exp_chi2, exp_pval, nres, J=J, cov=cov, W=W, prior=fit_prior
         )
 
+        # WARNING: Neval is not comparable between backends. nlf.nit is whatever the lsqfit fitter reports:
+        # for scipy_least_squares it is scipy's nfev (residual evaluations, without those for the Jacobian),
+        # for other fitters it can be the number of iterations.
+        self._store_Neval(nlf.nit, nres)
+
         # --- raw backend object (not serialised) ---
         if nres is None:
             self.fit_output = nlf
-            self.number_function_calls  = nlf.nit   # for testing
         else:
             self._init_resample_store()
             self.fit_output_rspl[nres] = nlf
