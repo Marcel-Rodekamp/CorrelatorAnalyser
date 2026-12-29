@@ -1352,25 +1352,11 @@ class TestBugRegressions:
         expected = bst.serr ** 2
         np.testing.assert_allclose(diag, expected, rtol=1e-10)
 
-    def test_bst_rwf_rspl_same_indices_as_data(self, raw, rwf):
-        """
-        BUG: __bootstrap called Data.bootstrap twice with independent rngs,
-        meaning the rwf resamples used different indices than the data resamples.
-        The rwf resamples should be consistent with the data resamples.
-
-        Verify: for a trivial case where raw == rwf[:, None] * 1,
-        the reweighted bootstrap mean per sample should be data/rwf == 1.
-        This is a soft consistency check (exact matching requires shared indices).
-        We check that the rwf resamples are non-trivially different from just
-        drawing rwf independently (i.e., they are actual bootstrap samples).
-        """
-        d = Data(resample_type="bst", data=raw, rwf=rwf, Nresample=NBST)
-        assert d._rwf_rspl is not None
-        # Each rwf resample should be a mean of N draws from rwf — 
-        # all values should be near 1.0 and have variation of std(rwf)/sqrt(N).
-        assert np.all(np.abs(d._rwf_rspl - 1.0) < 0.5), (
-            "rwf resamples look wrong — they should be bootstrap means of rwf"
-        )
+    @pytest.mark.parametrize("blocksize", [None, 4])
+    def test_bst_rwf_rspl_same_indices_as_data(self, rwf, blocksize):
+        """BUG: data and rwf were resampled with different indices. For data = 1/rwf, <w x> = 1, so rspl * rwf_rspl = 1."""
+        d = Data(resample_type="bst", data=1 / rwf, rwf=rwf, Nresample=NBST, blocksize=blocksize)
+        np.testing.assert_allclose(d.rspl * d._rwf_rspl, 1.0, rtol=1e-12)
 
     def test_ufunc_preserves_ndata_when_none(self, raw):
         """
