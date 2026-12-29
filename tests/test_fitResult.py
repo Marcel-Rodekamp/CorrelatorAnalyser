@@ -12,7 +12,7 @@ Test classes
 2. TestSerialization        — HDF5 round-trip for all field combinations
 3. TestEval                 — eval() on fit and new abscissa, with/without resamples
 4. TestAIC                  — AIC / AICc formula correctness and edge cases
-5. TestExpectedAIC          — expected AIC (dof -> expected_chi2 in the AIC formula)
+5. TestTIC                  — TIC (eq. 52 of arXiv:2302.06550); RIC is tested in test_information_criteria.py
 6. TestPValue               — compute_p_value (eq. 2.18 of arXiv:2209.14188)
 7. TestRepr                 — __repr__ smoke test and key field presence
 """
@@ -86,7 +86,8 @@ def _minimal_cv_result(abscissa=None) -> FitResult:
     fr.p_value = 0.78
     fr.expected_p_value = 0.81
     fr.AIC     = -7.1
-    fr.expected_AIC = -7.4
+    fr.TIC     = -7.4
+    fr.RIC     = -7.6
 
     def model_linear(x, p):
         return p["m"] * x + p["b"]
@@ -129,7 +130,8 @@ def _minimal_resample_result(nbst=NBST) -> FitResult:
     fr.expected_chi2 = _make_quality_data(NDATA-2, np.full_like(chi2_rspl, NDATA-2), nbst)
     fr.expected_p_value = _make_quality_data(0.81, exp_pval_rspl, nbst)
     fr.AIC     = _make_quality_data(-7.1, aic_rspl, nbst)
-    fr.expected_AIC = _make_quality_data(-7.4, exp_aic_rspl, nbst)
+    fr.TIC     = _make_quality_data(-7.4, exp_aic_rspl, nbst)
+    fr.RIC     = _make_quality_data(-7.6, exp_aic_rspl - 0.2, nbst)
 
     def model_single_exp(t, p):
         return p["A"] * np.exp(-p["E"] * t)
@@ -271,7 +273,7 @@ class TestSerialization:
         assert out.params_hessian_err["b"].mean == pytest.approx(0.12)
 
     def test_cv_only_fit_quality_round_trip(self):
-        """chi2, p_value, expected_p_value, AIC, and expected_AIC must round-trip as plain floats for CV-only."""
+        """chi2, p_value, expected_p_value, AIC, TIC and RIC must round-trip as plain floats for CV-only."""
         fr  = _minimal_cv_result()
         out = self._roundtrip(fr)
 
@@ -279,7 +281,8 @@ class TestSerialization:
         assert float(out.p_value)          == pytest.approx(0.78)
         assert float(out.expected_p_value) == pytest.approx(0.81)
         assert float(out.AIC)              == pytest.approx(-7.1)
-        assert float(out.expected_AIC)     == pytest.approx(-7.4)
+        assert float(out.TIC)              == pytest.approx(-7.4)
+        assert float(out.RIC)              == pytest.approx(-7.6)
 
     def test_cv_only_dof_round_trip(self):
         """dof must round-trip exactly as an integer."""
@@ -320,11 +323,11 @@ class TestSerialization:
             )
 
     def test_resample_fit_quality_round_trip(self):
-        """chi2 / p_value / expected_p_value / AIC / expected_AIC rspl arrays must round-trip correctly."""
+        """chi2 / p_value / expected_p_value / AIC / TIC / RIC rspl arrays must round-trip correctly."""
         fr  = _minimal_resample_result()
         out = self._roundtrip(fr)
 
-        for attr in ("chi2", "p_value", "expected_p_value", "AIC", "expected_AIC"):
+        for attr in ("chi2", "p_value", "expected_p_value", "AIC", "TIC", "RIC"):
             np.testing.assert_allclose(
                 getattr(out, attr).rspl,
                 getattr(fr,  attr).rspl,
@@ -596,6 +599,14 @@ class TestAIC:
         aicc = aic + (2 * 4 + 4) / (8 - 2 - 1)  # = -8 + 12/5 = -5.6
         assert fr.AIC == pytest.approx(aicc)
 
+    def test_correction_is_off_by_default(self):
+        """The default is the plain AIC, also where AICc is undefined (d_K <= k + 1)."""
+        fr = FitResult(abscissa=np.arange(1, 5, dtype=float))
+        for i in range(3):
+            fr.params[f"p{i}"] = _make_param_data(float(i))
+        assert fr.AIC_small_sample_correction is False
+        assert fr._compute_AIC(2.0) == pytest.approx(2.0 + 2.0 * (3 - 4))
+
     def test_aicc_denominator_zero_raises(self):
         """
         AICc requires d_K > k + 1.  When d_K == k + 1 (denominator = 0)
@@ -665,16 +676,15 @@ class TestAIC:
 
 
 # =============================================================================
-# 5. Expected AIC (dof -> expected_chi2 in the AIC formula)
+# 5. TIC (eq. 52 of arXiv:2302.06550)
 # =============================================================================
 
-class TestExpectedAIC:
+class TestTIC:
     """
-    Verify _compute_expected_AIC: same as _compute_AIC but with the naive
-    dof = d_K - k replaced by the Bruno & Sommer expected chi-squared.
+    Verify _compute_TIC, eq. 52 of arXiv:2302.06550, with the Bruno & Sommer
+    expected chi-squared:
 
-        <AIC>  = chi2 - 2*<chi2>
-        <AICc> = <AIC> + (2k² + 2k) / (d_K - k - 1)   [unchanged correction]
+        TIC = chi2 - 2*<chi2>
     """
 
     def _make_fr(self, nparams: int, ndata: int, aicc: bool = True) -> FitResult:
@@ -685,37 +695,37 @@ class TestExpectedAIC:
             fr.params[f"p{i}"] = _make_param_data(float(i))
         return fr
 
-    def test_expected_aic_no_correction_formula(self):
-        """Without AICc: <AIC> = chi2 - 2*<chi2>."""
+    def test_tic_formula(self):
+        """TIC = chi2 - 2*<chi2>."""
         fr = self._make_fr(nparams=2, ndata=8, aicc=False)
         chi2, exp_chi2 = 4.0, 5.5
         expected = chi2 - 2.0 * exp_chi2
-        assert fr._compute_expected_AIC(chi2, exp_chi2) == pytest.approx(expected)
+        assert fr._compute_TIC(chi2, exp_chi2) == pytest.approx(expected)
 
-    def test_expected_aic_no_params_raises(self):
-        """_compute_expected_AIC must raise RuntimeError when no params have been added."""
+    def test_tic_no_params_raises(self):
+        """_compute_TIC must raise RuntimeError when no params have been added."""
         x  = np.arange(1, 9, dtype=float)
         fr = FitResult(abscissa=x)
         fr.dof = 6
-        with pytest.raises(RuntimeError, match="Cannot compute expected AIC"):
-            fr._compute_expected_AIC(4.0, 6.0)
+        with pytest.raises(RuntimeError, match="Cannot compute TIC"):
+            fr._compute_TIC(4.0, 6.0)
 
-    def test_store_fit_quality_computes_expected_aic(self):
+    def test_store_fit_quality_computes_tic(self):
         """
-        _store_fit_quality must populate expected_AIC from chi2 and the
+        _store_fit_quality must populate TIC from chi2 and the
         stored expected_chi2 (or its dof fallback) without requiring the
         caller to pass it in separately.
         """
         fr = self._make_fr(nparams=2, ndata=8, aicc=False)
         fr._store_fit_quality(chi2=4.0, expected_chi2=5.5, expected_p_value=None, nres=None)
-        assert fr.expected_AIC == pytest.approx(4.0 - 2.0 * 5.5)
+        assert fr.TIC == pytest.approx(4.0 - 2.0 * 5.5)
 
-    def test_store_fit_quality_expected_aic_falls_back_to_dof(self):
-        """When expected_chi2 is None, expected_AIC must use self.dof like expected_chi2 does."""
+    def test_store_fit_quality_tic_falls_back_to_dof(self):
+        """When expected_chi2 is None, TIC must use self.dof like expected_chi2 does."""
         fr = self._make_fr(nparams=2, ndata=8, aicc=False)
         fr._store_fit_quality(chi2=4.0, expected_chi2=None, expected_p_value=None, nres=None)
         assert fr.expected_chi2 == fr.dof
-        assert fr.expected_AIC == pytest.approx(4.0 - 2.0 * fr.dof)
+        assert fr.TIC == pytest.approx(4.0 - 2.0 * fr.dof)
 
 
 # =============================================================================
@@ -855,18 +865,16 @@ class TestRepr:
         s  = repr(fr)
         assert "AIC" in s
 
-    def test_repr_contains_expected_aic(self):
+    def test_repr_contains_tic_and_ric(self):
         """
-        An <AIC> line must appear in the repr right after the plain AIC,
-        mirroring the <χ²> / <p-value> convention.
+        AIC, TIC and RIC lines must appear in the repr in this order.
         """
         fr = _minimal_cv_result()
         s  = repr(fr)
-        assert "<AIC>" in s
+        assert "<AIC>" not in s
 
-        aic_line     = next(l for l in s.splitlines() if l.strip().startswith("AIC"))
-        exp_aic_line = next(l for l in s.splitlines() if l.strip().startswith("<AIC>"))
-        assert s.index(aic_line) < s.index(exp_aic_line)
+        labels = [line.split()[0] for line in s.splitlines()]
+        assert labels.index("AIC") < labels.index("TIC") < labels.index("RIC")
 
     def test_repr_shows_prior_tag_when_prior_set(self):
         """

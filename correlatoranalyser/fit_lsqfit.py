@@ -264,7 +264,7 @@ def fit_lsqfit(
             ordinate.rspl[nres],
             ordinate.cov if resample_fit_correlated else ordinate.serr,
         )
-        if central_value_fit_correlated:
+        if resample_fit_correlated:
             W, _ = _compute_cov_inv(ordinate, svdcut=svdcut)
         else:
             W = np.diag(1/ordinate.serr**2)

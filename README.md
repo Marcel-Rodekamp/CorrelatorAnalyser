@@ -53,12 +53,22 @@ FitResult[(1.0, 24.0), Ndata=24, resample:bst]:
   χ²/dof [dof]   = 0.958 [20]
   χ²/<χ²> [<χ²>] = 1.59 [12]
   p-value        = 0.512
-  AIC            = -18.7
+  AIC            = -20.8
     A0: 1.505(23)
     E0: 0.3009(21)
     A1: 0.748(19)
     dE1: 0.505(18)
 ```
+
+The report also contains `<p-value>`, `TIC` and `RIC`. With $\chi^2=r^TWr$, data covariance $C$, $k$ parameters and $d_K$ data points:
+
+| Attribute | Definition | Use |
+|---|---|---|
+| `AIC` | $\chi^2+2k-2d_K$ | Correlated fits without priors, $W=C^{-1}$ ([arXiv:2305.19417](https://arxiv.org/abs/2305.19417), eq. 3) |
+| `TIC` | $\chi^2-2\langle\chi^2\rangle$ | Any $W$, no priors ([arXiv:2302.06550](https://arxiv.org/abs/2302.06550), eq. 52) |
+| `RIC` | $\chi^2_d+2\mathrm{Tr}[WJ^TA^{-1}JWC]-2d_K$, $A=JWJ^T+P$ | Any $W$, with priors of precision $P$. $\chi^2_d$ excludes the prior term |
+
+Without priors `RIC` equals `TIC` (for $W=C^{-1}$ and $W=\mathrm{diag}(C)^{-1}$), and for correlated fits both equal `AIC`. The small-sample correction of the AIC is off by default (`FitResult(AIC_small_sample_correction=True)` enables it).
 
 Parameter values and uncertainties are available as `Data` objects:
 

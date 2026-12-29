@@ -465,7 +465,7 @@ def fit_iminuit(
             fit_result.import_from_iminuit(
                 out["minuit"][nres], 
                 model=model, 
-                prior=prior,
+                prior=prior_rs[nres],
                 cov = ordinate.cov,
                 W = W,
                 Ndata=int(np.prod(ordinate.shape)), nres=nres
@@ -479,7 +479,7 @@ def fit_iminuit(
             raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
         for nres, minuit, _ in flat:
             fit_result.import_from_iminuit(
-                minuit, model=model, prior=prior, cov=ordinate.cov,
+                minuit, model=model, prior=prior_rs[nres], cov=ordinate.cov, W=W,
                 Ndata=int(np.prod(ordinate.shape)), nres=nres
             )
 
