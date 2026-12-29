@@ -1439,6 +1439,25 @@ class Data:
             self._gvar = gv.gvar(self._mean, self.serr)
 
     @property
+    def nan_resamples(self) -> np.ndarray:
+        r"""
+            Indices of the resamples with at least one nan (e.g. failed resample fits); empty in gvar mode.
+        """
+        if self.resample_type is None:
+            return np.empty(0, dtype=int)
+        return np.flatnonzero(np.isnan(self._rspl).reshape(self._rspl.shape[0], -1).any(axis=1))
+
+    @property
+    def nan_free(self) -> bool:
+        r"""
+            False if at least one nan is stored in the central value or the resamples. Evaluated on access since the
+            resamples can be modified in place through .rspl.
+        """
+        if self._mean is not None and np.any(np.isnan(self._mean)):
+            return False
+        return self.nan_resamples.size == 0
+
+    @property
     def nanmean(self) -> np.ndarray | Number:
         return np.nanmean(self._rspl, axis=0)
 
@@ -1499,6 +1518,16 @@ class Data:
         else:
             raise NotImplementedError
         return self._cov
+
+    @property
+    def nancov(self) -> np.ndarray:
+        r"""
+            Covariance from the resamples without any nan; identical to cov if there are none or in gvar mode.
+        """
+        bad = self.nan_resamples
+        if bad.size == 0:
+            return self.cov
+        return Data.import_resamples(self.resample_type, np.delete(self._rspl, bad, axis=0), mean=self._mean).cov
 
     def cov_uncertainty(self) -> np.ndarray:
         if self.resample_type is None:
