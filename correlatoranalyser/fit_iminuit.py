@@ -135,6 +135,7 @@ def _run_minuit(least_square, p0, limits=None, maxiter=10_000, tol = 0.1, strate
         least_square,
         **p0,
         grad  = least_square.grad if has_grad else None,
+        hessian = getattr(least_square, "hess", None),
         name  = list(p0.keys()),
     )
     if has_grad:
@@ -381,10 +382,10 @@ def fit_iminuit(
 
         if central_value_fit_correlated:
             W = cov_inv
-            least_square = _build_correlated_cost(x_cv, y_cv, W, model, param_names, prior, has_grad)
+            least_square = _build_correlated_cost(x_cv, y_cv, W, model, param_names, prior, has_grad, has_hess)
         else:
             least_square = _build_uncorrelated_cost(
-                x_cv, y_cv, 1.0 / ordinate.serr, model, param_names, prior, has_grad
+                x_cv, y_cv, 1.0 / ordinate.serr, model, param_names, prior, has_grad, has_hess
             )
             W = np.diag(1.0 / ordinate.serr**2)
 
@@ -437,10 +438,10 @@ def fit_iminuit(
         y_rs = ordinate.rspl[nres]
 
         if resample_fit_correlated:
-            least_square = _build_correlated_cost(x_rs, y_rs, cov_inv, model, param_names, prior_rs[nres], has_grad)
+            least_square = _build_correlated_cost(x_rs, y_rs, cov_inv, model, param_names, prior_rs[nres], has_grad, has_hess)
         else:
             least_square = _build_uncorrelated_cost(
-                x_rs, y_rs, 1.0 / ordinate.serr, model, param_names, prior_rs[nres], has_grad
+                x_rs, y_rs, 1.0 / ordinate.serr, model, param_names, prior_rs[nres], has_grad, has_hess
             )
 
         args[nres] = {

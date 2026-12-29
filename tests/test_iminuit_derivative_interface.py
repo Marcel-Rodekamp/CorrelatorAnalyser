@@ -10,8 +10,8 @@ returning an array of shape ``(Nparams, Nparams, Ndata)`` where
     H[i, j, k]  =  d2 model_k / (dtheta_i dtheta_j)
 
 When both ``model.grad`` and ``model.hessian`` are present the cost-function
-builders attach ``cost.hess``, which iminuit >= 2.17 uses in ``hesse()`` to
-compute the covariance matrix analytically rather than by finite differences.
+builders attach ``cost.hess``, which iminuit >= 2.32 uses to seed the
+minimisation and to compute the covariance matrix, instead of finite differences.
 
 Test classes
 ------------
@@ -27,6 +27,9 @@ Test classes
        ``cost.hess(*values)`` agrees with central finite differences of
        ``cost.grad(*values)`` for single- and double-exponential models,
        both uncorrelated and correlated paths.
+
+4. TestHessianReachesMinuit
+       The iminuit and hybrid backends hand ``cost.hess`` to Minuit.
 
 5. TestHessianVsGradErrors
        Hessian errors from the analytic-hessian path must match those from
@@ -56,6 +59,7 @@ import numpy as np
 import pytest
 
 from correlatoranalyser import Data
+from correlatoranalyser.fit_adam_iminuit_hybrid import fit_adam_iminuit_hybrid
 from correlatoranalyser.fit_iminuit import (
     fit_iminuit,
     _build_uncorrelated_cost,
@@ -594,6 +598,34 @@ class TestHessianParameterRecovery:
         if rs:
             for key in ("A", "E"):
                 assert np.all(result.params_hessian_err[key].rspl > 0)
+
+
+# =============================================================================
+# TestHessianReachesMinuit
+# =============================================================================
+
+class TestHessianReachesMinuit:
+    """BUG: model.hessian was announced but never passed to Minuit. The fit results do not show it, so count its calls."""
+
+    @pytest.mark.parametrize("correlated", [False, True], ids=["uncorr", "corr"])
+    @pytest.mark.parametrize("central", [True, False], ids=["cv", "rs"])
+    @pytest.mark.parametrize("backend", [fit_iminuit, fit_adam_iminuit_hybrid], ids=["iminuit", "hybrid"])
+    def test_minuit_calls_model_hessian(self, single_exp_data, monkeypatch, backend, central, correlated):
+        """Every fit evaluates the model Hessian at least once."""
+        t, ordinate, _ = single_exp_data
+        calls = []
+
+        def counted(abscissa, params):
+            calls.append(params)
+            return _hess_single_exp(abscissa, params)
+
+        monkeypatch.setattr(model_single_exp, "hessian", counted)
+        backend(
+            abscissa=t, ordinate=ordinate, model=model_single_exp, p0={"A": 1.3, "E": 0.25}, strategy=1,
+            central_value_fit=central, central_value_fit_correlated=correlated,
+            resample_fit=not central, resample_fit_correlated=correlated,
+        )
+        assert len(calls) >= (1 if central else ordinate.Nresample)
 
 
 # =============================================================================
