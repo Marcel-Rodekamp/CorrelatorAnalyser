@@ -42,7 +42,7 @@ def mark_failed(monkeypatch, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_raising_fits_become_nan(backend, monkeypatch):
     """Failures on the workers land at their own index in every quantity; the other resamples are untouched."""
-    clean = run(backend)
+    clean = run(backend, Nproc=3)
     mark_failed(monkeypatch, backend)
     with pytest.warns(RuntimeWarning, match=f"3 of {NBST} resample fits failed"):
         result = run(backend, raising_model, Nproc=3)
