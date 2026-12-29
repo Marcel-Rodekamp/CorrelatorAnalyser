@@ -257,6 +257,11 @@ def fit_lsqfit(
     if central_value_fit:
         start_vals = {k: v.mean for k,v in fit_result.params.items()}
 
+    if resample_fit_correlated:
+        W, _ = _compute_cov_inv(ordinate, svdcut=svdcut)
+    else:
+        W = np.diag(1/ordinate.serr**2)
+
     for nres in range(Nres):
         x_rs = _get_abscissa(abscissa, nres)
 
@@ -264,11 +269,6 @@ def fit_lsqfit(
             ordinate.rspl[nres],
             ordinate.cov if resample_fit_correlated else ordinate.serr,
         )
-        if resample_fit_correlated:
-            W, _ = _compute_cov_inv(ordinate, svdcut=svdcut)
-        else:
-            W = np.diag(1/ordinate.serr**2)
-
         args[nres] = _build_lsqfit_args(
             x_rs, ordinate_gvar, model, prior_rs[nres], start_vals,
             resample_fit_correlated, svdcut, maxiter

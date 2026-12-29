@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import h5py
+from functools import lru_cache
 import numpy as np
 from scipy.special import gammaincc
 import gvar as gv
@@ -20,6 +21,14 @@ from .fit_helper import _jacobian_fd
 # =============================================================================
 # Model serialisation helpers
 # =============================================================================
+
+@lru_cache(maxsize=2)
+def _chi2_draws(seed, nmc, size):
+    """Squared standard normal draws, shape (nmc, size)."""
+    z2 = np.random.default_rng(seed).standard_normal(size=(nmc, size))**2
+    z2.flags.writeable = False
+    return z2
+
 
 def _serialise_fcn(fcn: Callable) -> bytes:
     """
@@ -695,9 +704,7 @@ class FitResult:
             if lambdas.size == 0:
                 return 1.0 if chi2_obs <= 0 else 0.0
 
-            rng     = np.random.default_rng(seed)
-            z       = rng.standard_normal(size=(Nmc, lambdas.size))
-            chi2_mc = (z**2) @ lambdas
+            chi2_mc = _chi2_draws(seed, Nmc, lambdas.size) @ lambdas
             return float(np.mean(chi2_mc >= chi2_obs))
 
         except np.linalg.LinAlgError as e:
