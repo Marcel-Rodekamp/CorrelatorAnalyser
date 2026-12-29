@@ -7,7 +7,7 @@ import pytest
 
 from correlatoranalyser import Data
 
-from .fit_cases import BACKENDS, CASES, NBST, make_data
+from .fit_cases import BACKENDS, CASES, NBST, NO_MINUIT, make_data
 from .fit_reference import expected_minimum
 
 FAILED = [0, 7, 48]
@@ -20,7 +20,7 @@ def run(backend, model=CASES["single"].model, **kwargs):
     x, y = make_data("single")
     if varproj:
         kwargs["linear_params"] = ["A"]
-    if backend != "lsqfit":
+    if backend not in NO_MINUIT:
         kwargs["strategy"] = 1
     return fit(abscissa=x, ordinate=y, model=model, p0={"A": 1.4, "E": 0.29}, resample_fit=True, **kwargs)
 

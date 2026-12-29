@@ -109,6 +109,7 @@ _PRIOR_C = Prior(2.0, 0.3)
 _BACKENDS = {
     "iminuit":         dict(backend="iminuit"),
     "lsqfit":          dict(backend="lsqfit"),
+    "scipy":           dict(backend="scipy"),
     "iminuit_varproj": dict(backend="iminuit", linear_params=["A"]),
     "hybrid":          dict(backend="hybrid:adam+iminuit"),
 }
@@ -139,7 +140,7 @@ def _run(backend, resample_type, resample_prior, prior_seed=3):
         resample_fit   = True,
         resample_prior = resample_prior,
         prior_seed     = prior_seed,
-        **({"tolerance": 1e-6, "strategy": 1} if backend != "lsqfit" else {}),
+        **({"tolerance": 1e-6, "strategy": 1} if backend not in ("lsqfit", "scipy") else {}),
     ), y
 
 

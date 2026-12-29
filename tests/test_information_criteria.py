@@ -24,6 +24,7 @@ from correlatoranalyser.fit_helper import _resample_priors
 from correlatoranalyser.fit_iminuit import fit_iminuit
 from correlatoranalyser.fit_linear_regression import linear_regression
 from correlatoranalyser.fit_lsqfit import fit_lsqfit
+from correlatoranalyser.fit_scipy import fit_scipy
 from correlatoranalyser.prior import Prior
 
 NX = 8
@@ -59,7 +60,7 @@ def reference_ric(y, cov, W, priors):
     return r @ W @ r + 2 * np.trace(W @ J.T @ np.linalg.solve(A, J @ W @ cov)) - 2 * NX
 
 
-@pytest.mark.parametrize("fitter", [fit_iminuit, fit_lsqfit])
+@pytest.mark.parametrize("fitter", [fit_iminuit, fit_lsqfit, fit_scipy])
 @pytest.mark.parametrize("correlated", [False, True])
 def test_no_prior_collapse(data, fitter, correlated):
     """RIC = TIC without priors, and = AIC only for the correlated fit; central value and resamples."""
@@ -98,7 +99,7 @@ def test_svdcut_offset(data):
     assert fr.RIC == pytest.approx(fr.TIC - 2 * 2, abs=1e-6)
 
 
-@pytest.mark.parametrize("fitter", [fit_iminuit, fit_lsqfit])
+@pytest.mark.parametrize("fitter", [fit_iminuit, fit_lsqfit, fit_scipy])
 @pytest.mark.parametrize("cv_correlated,rs_correlated", [(False, False), (True, True), (True, False), (False, True)])
 @pytest.mark.parametrize("resample_prior", [True, False])
 def test_priors_match_closed_form(data, fitter, cv_correlated, rs_correlated, resample_prior):

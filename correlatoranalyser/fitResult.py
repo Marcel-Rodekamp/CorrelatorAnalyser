@@ -218,7 +218,7 @@ class FitResult:
         self.prior_seed: int | None         = None
 
         # Hessian-based (propagated) parameter errors, keyed like self.params.
-        # Populated by import_from_iminuit / import_from_lsqfit when
+        # Populated by import_from_iminuit / import_from_lsqfit / import_from_scipy when
         # Hessian information is available.  mean holds the central-value
         # propagated error; rspl[nres] holds the propagated error of resample nres.
         self.params_hessian_err: dict[str, Data] = {}
@@ -235,7 +235,7 @@ class FitResult:
         self.logGBF:  Data | float | None = None
 
         # Number of function evaluations as reported by the backend; the definition is
-        # backend dependent, see import_from_iminuit / import_from_lsqfit.
+        # backend dependent, see import_from_iminuit / import_from_lsqfit / import_from_scipy.
         # None for closed-form backends (linear regression, constant, THC).
         self.Neval:   Data | float | None = None
 
@@ -1401,6 +1401,79 @@ class FitResult:
         else:
             self._init_resample_store()
             self.fit_output_rspl[nres] = nlf
+
+    def import_from_scipy(
+        self,
+        result: Any,
+        param_names: list[str],
+        Ndata: int,
+        model: Callable,
+        cov: np.ndarray,
+        W: np.ndarray,
+        prior: dict[str, Prior] | None = None,
+        nres: int | None = None,
+    ) -> None:
+        """
+        Import parameters and fit quality from the output of ``scipy.optimize.least_squares``.
+
+        The errors in ``params_hessian_err`` are sqrt(diag((J^T J)^-1)) with J the Jacobian of the residuals, i.e.
+        without the second derivative of the model and without regard to limits.
+
+        Parameters
+        ----------
+        result : scipy.optimize.OptimizeResult
+            Completed fit; chi2 = 2 * result.cost.
+        param_names : list[str]
+            Names of the entries of result.x.
+        Ndata : int
+            Number of fit data points.
+        model : callable
+            The model function (stored on the first call).
+        cov : np.ndarray
+            Data covariance, for the expected chi2.
+        W : np.ndarray
+            Weight matrix of the chi2.
+        prior : dict[str, Prior] | None
+            Priors used in this fit. Stored in ``self.priors`` for the central-value fit only.
+        nres : int | None
+            Resample index.  ``None`` → central-value fit.
+        """
+        prior = prior or {}
+        if self.fcn is None:
+            self.fcn = model
+        if self.dof is None:
+            self.dof = Ndata - len(param_names) + len(prior)
+
+        errors = np.sqrt(np.diag(np.linalg.inv(result.jac.T @ result.jac)))
+        for key, value, error in zip(param_names, result.x, errors):
+            self._ensure_param(key)
+            self._ensure_hessian_err(key)
+            if nres is None:
+                self.params[key].mean             = value
+                self.params_hessian_err[key].mean = error
+            else:
+                self.params[key].rspl[nres]             = value
+                self.params_hessian_err[key].rspl[nres] = error
+
+        if nres is None:
+            self.priors.update(prior)
+
+        chi2     = 2.0 * float(result.cost)
+        J        = self._build_jacobian(model, dict(zip(param_names, result.x)), None)
+        exp_chi2 = self.compute_expected_chi2(cov, W, J, Npriors=len(prior))
+        exp_pval = self.compute_p_value(cov, W, J, chi2, Npriors=len(prior))
+        self._store_fit_quality(chi2, exp_chi2, exp_pval, nres, J=J, cov=cov, W=W, prior=prior)
+
+        # WARNING: Neval is not comparable between backends. nfev counts the residual evaluations; those for a
+        # finite-difference Jacobian are included only for algorithm 'lm' with scipy < 1.16.
+        self._store_Neval(result.nfev, nres)
+
+        # --- raw backend object (not serialised) ---
+        if nres is None:
+            self.fit_output = result
+        else:
+            self._init_resample_store()
+            self.fit_output_rspl[nres] = result
 
     def import_from_linear_regression(
         self,

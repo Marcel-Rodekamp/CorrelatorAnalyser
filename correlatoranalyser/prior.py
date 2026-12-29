@@ -101,6 +101,24 @@ class Prior:
                 return 1e30
             return ((np.log(theta) - self.mean) / self.sdev) ** 2
 
+    def residual(self, theta: float) -> float:
+        """Return the signed square root of the prior chi-squared contribution at theta."""
+        if self.dist == "normal":
+            return (theta - self.mean) / self.sdev
+        if self.dist == "log-normal":
+            return 1e15 if theta <= 0 else (np.log(theta) - self.mean) / self.sdev
+        exp_theta = _safe_exp(theta)
+        return 1e15 if exp_theta is None else (exp_theta - self.mean) / self.sdev
+
+    def residual_grad(self, theta: float) -> float:
+        """Return d(residual)/d(theta), zero where the residual is the constant penalty."""
+        if self.dist == "normal":
+            return 1.0 / self.sdev
+        if self.dist == "log-normal":
+            return 0.0 if theta <= 0 else 1.0 / (self.sdev * theta)
+        exp_theta = _safe_exp(theta)
+        return 0.0 if exp_theta is None else exp_theta / self.sdev
+
     # ------------------------------------------------------------------
     # Gradient/Jacobian
     # ------------------------------------------------------------------

@@ -17,6 +17,10 @@ def fit(
         from .fit_lsqfit import fit_lsqfit
         return fit_lsqfit ( **kwargs )
     
+    elif backend == "scipy":
+        from .fit_scipy import fit_scipy
+        return fit_scipy( **kwargs )
+
     elif backend == "linear regression":
         from .fit_linear_regression import linear_regression
         return linear_regression( **kwargs )
@@ -34,5 +38,5 @@ def fit(
         return thc(**kwargs)
 
     else:
-        raise ValueError(f"Couldn't identify backkend {backend}. Must be one of ['iminuit', 'lsqfit', 'linear regression', 'hybrid:adam+iminuit']")
+        raise ValueError(f"Couldn't identify backkend {backend}. Must be one of ['iminuit', 'lsqfit', 'scipy', 'linear regression', 'hybrid:adam+iminuit']")
     

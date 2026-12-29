@@ -89,13 +89,14 @@ All backends are accessed through the single `fit(backend=..., ...)` entry point
 | `"lsqfit"` | Levenberg–Marquardt via [lsqfit](https://github.com/gplepage/lsqfit) (P. Lepage) | Production fits; Gaussian and log-normal priors; |
 | `"iminuit"` | MIGRAD via [iminuit](https://github.com/scikit-hep/iminuit) | General nonlinear fits; analytic gradient support |
 | `"iminuit"` + `linear_params` | MIGRAD with variable projection (Golub–Pereyra) | Models with mixed linear/nonlinear parameters; reduces to nonlinear search space |
+| `"scipy"` | Levenberg–Marquardt via [`scipy.optimize.least_squares`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.least_squares.html); `algorithm="trf"` or `"dogbox"` select its other methods | General nonlinear fits without gvar arithmetic; analytic gradient support; `limits` need `"trf"` or `"dogbox"` |
 | `"linear regression"` | Closed-form weighted least squares | Strictly linear models; no iterative minimiser |
 | `"hybrid:adam+iminuit"` | ADAM pre-optimisation → MIGRAD warm start | Highly non-convex or flat χ² landscapes (e.g. multi-exponential fits) where MIGRAD struggles from a cold start; also supports variable projection |
 | `"thc"` | Truncated Hankel Correlator Method | Two-point function fits, i.e. data represented by a linear combination of exponential |
 
 ### Priors
 
-Gaussian and log-normal priors are supported by the `lsqfit` and `iminuit` backends. Priors that are Gaussian in `exp(theta)` (`dist="exp-normal"`) are supported by `iminuit` only; `lsqfit` raises a `ValueError`:
+Gaussian and log-normal priors are supported by the `lsqfit`, `iminuit` and `scipy` backends. Priors that are Gaussian in `exp(theta)` (`dist="exp-normal"`) are supported by `iminuit` and `scipy`; `lsqfit` raises a `ValueError`:
 
 ```python
 from correlatoranalyser.prior import Prior
@@ -133,6 +134,7 @@ Ready-to-run scripts are provided in `examples/`:
 | File | Backend | Model |
 |---|---|---|
 | `example_lsqfit_2exp.py` | lsqfit | Two-exponential correlator |
+| `example_scipy_2exp.py` | scipy | Two-exponential correlator |
 | `example_iminuit_2exp.py` | iminuit | Two-exponential correlator |
 | `example_iminuit_variable_projection_2exp.py` | iminuit + varproj | Two-exponential correlator |
 | `example_hybrid_2exp.py` | hybrid ADAM+iminuit | Two-exponential correlator |

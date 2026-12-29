@@ -352,7 +352,7 @@ def wls_response(cov: np.ndarray) -> np.ndarray:
     return np.linalg.solve(X.T @ W @ X, X.T @ W)
 
 
-@pytest.mark.parametrize("backend", ["iminuit", "lsqfit", "linear regression", "hybrid:adam+iminuit"])
+@pytest.mark.parametrize("backend", ["iminuit", "lsqfit", "scipy", "linear regression", "hybrid:adam+iminuit"])
 def test_fit_linear_matches_derived_quantity(backend):
     from correlatoranalyser import fit
 
@@ -362,7 +362,7 @@ def test_fit_linear_matches_derived_quantity(backend):
         result = fit(backend=backend, parameter_names=("B", "A"), **fit_kwargs(ordinate))
     else:
         result = fit(backend=backend, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, strategy=1,
-                     **fit_kwargs(ordinate)) if backend != "lsqfit" else fit(
+                     **fit_kwargs(ordinate)) if backend not in ("lsqfit", "scipy") else fit(
             backend=backend, model=line, p0={"A": 1.0, "B": 0.1}, **fit_kwargs(ordinate))
     response = wls_response(ordinate.cov)
     reference = derived_quantity(lambda y: np.array([sum(r * y) for r in response]), raw)

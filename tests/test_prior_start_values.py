@@ -14,7 +14,7 @@ from scipy.optimize import minimize
 from correlatoranalyser.fit_helper import _get_p0
 from correlatoranalyser.prior import Prior
 
-from .fit_cases import BACKENDS, make_data, single_exp
+from .fit_cases import BACKENDS, NO_MINUIT, make_data, single_exp
 
 
 def single_exp_log(t, p):
@@ -37,7 +37,7 @@ def reference(key, prior, model, start):
 def fit_kwargs(backend):
     """Return the fit function and its backend specific arguments."""
     fit, varproj = BACKENDS[backend]
-    kwargs = {} if backend == "lsqfit" else {"strategy": 1, "tolerance": 1e-6}
+    kwargs = {} if backend in NO_MINUIT else {"strategy": 1, "tolerance": 1e-6}
     if varproj:
         kwargs["linear_params"] = ["A"]
     return fit, kwargs

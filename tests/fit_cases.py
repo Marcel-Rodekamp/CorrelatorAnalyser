@@ -10,6 +10,7 @@ from correlatoranalyser.fit_adam_iminuit_hybrid import fit_adam_iminuit_hybrid
 from correlatoranalyser.fit_iminuit import fit_iminuit
 from correlatoranalyser.fit_iminuit_variable_projection import fit_iminuit as fit_varproj
 from correlatoranalyser.fit_lsqfit import fit_lsqfit
+from correlatoranalyser.fit_scipy import fit_scipy
 from correlatoranalyser.prior import Prior
 
 NBST = 50
@@ -72,11 +73,15 @@ CASES = {
 
 BACKENDS = {
     "lsqfit": (fit_lsqfit, False),
+    "scipy": (fit_scipy, False),
     "iminuit": (fit_iminuit, False),
     "varproj": (fit_varproj, True),
     "hybrid": (fit_adam_iminuit_hybrid, False),
     "hybrid_varproj": (fit_adam_iminuit_hybrid, True),
 }
+
+
+NO_MINUIT = ("lsqfit", "scipy")
 
 
 class Strategy(NamedTuple):
@@ -121,10 +126,10 @@ def run_fit(backend, case_name, strategy, grad=False, prior=None, Nproc=None):
     x, y = make_data(case_name)
     names = [n for n in case.params if not (varproj and n[0] == "A")]
     central, resample = STRATEGIES[strategy]
-    kwargs = {} if backend == "lsqfit" else {"strategy": 1}
+    kwargs = {} if backend in NO_MINUIT else {"strategy": 1}
     if varproj:
         kwargs["linear_params"] = [n for n in case.params if n[0] == "A"]
-    if backend != "lsqfit" and case_name != "linear":
+    if backend not in NO_MINUIT and case_name != "linear":
         kwargs["limits"] = {n: (0.0, None) for n in case.params if n[0] == "E"}
     return fit(
         abscissa=x, ordinate=y, model=with_grad(case.model, names) if grad else case.model,

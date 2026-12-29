@@ -424,6 +424,25 @@ def _lsqfit_failure(nlf) -> str | None:
     return None if np.isfinite(nlf.chi2) else "chi2 is not finite"
 
 
+def _scipy_failure(result) -> str | None:
+    """
+    Reason why a least_squares fit did not converge.
+
+    Parameters
+    ----------
+    result : scipy.optimize.OptimizeResult
+        Output of ``least_squares``.
+
+    Returns
+    -------
+    str | None
+        None if a stopping criterion was met with finite chi2.
+    """
+    if not result.success:
+        return result.message
+    return None if np.isfinite(result.cost) else "chi2 is not finite"
+
+
 def _import_resample_fits(fit_result, outcomes, failure, import_fit, param_names) -> None:
     """
     Import all resample fits; failed ones are stored as nan and summarised in one RuntimeWarning.
