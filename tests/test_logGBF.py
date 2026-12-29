@@ -91,6 +91,7 @@ def test_iminuit_matches_closed_form(data, mode, correlated, grad):
         pytest.skip("chi2 is taken from the fit, so mode must match the covariance used in the fit")
     model = model_linear if grad else model_linear_nograd
     fr = fit_iminuit(
+        strategy=1,
         abscissa=x, ordinate=d, model=model, prior=PRIORS,
         central_value_fit_correlated=correlated, logGBF_mode=mode, tolerance=1e-6,
     )
@@ -106,8 +107,8 @@ def test_iminuit_matches_closed_form(data, mode, correlated, grad):
 def test_mode_none_differs_by_logdet(data):
     """Uncorrelated fit: None and 'diag' differ by exactly 1/2 ln det diag(cov)."""
     x, d = data
-    a = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, prior=PRIORS, logGBF_mode=None, tolerance=1e-6)
-    b = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, prior=PRIORS, logGBF_mode="diag", tolerance=1e-6)
+    a = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, prior=PRIORS, logGBF_mode=None, tolerance=1e-6)
+    b = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, prior=PRIORS, logGBF_mode="diag", tolerance=1e-6)
     assert a.logGBF - b.logGBF == pytest.approx(0.5 * np.sum(np.log(np.diag(d.cov))), abs=1e-8)
 
 
@@ -139,7 +140,7 @@ def test_lognormal_matches_lsqfit(data):
 
 def test_resample_store(data):
     x, d = data
-    fr = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, prior=PRIORS,
+    fr = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, prior=PRIORS,
                      resample_fit=True, logGBF_mode="diag", tolerance=1e-6)
     assert isinstance(fr.logGBF, Data)
     assert fr.logGBF.rspl.shape == (100,)
@@ -152,7 +153,7 @@ def test_resample_store(data):
 
 def test_no_prior_is_nan(data):
     x, d = data
-    fr = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, p0={"m": 1.0, "b": 0.0})
+    fr = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, p0={"m": 1.0, "b": 0.0})
     assert np.isnan(fr.logGBF)
 
 
@@ -160,7 +161,7 @@ def test_exp_normal_warns_nan(data):
     x, d = data
     pri = {"m": Prior(2.5, 0.5, "exp-normal"), "b": Prior(0.5, 1.0)}
     with pytest.warns(RuntimeWarning, match="exp-normal"):
-        fr = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, prior=pri,
+        fr = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, prior=pri,
                          p0={"m": np.log(2.5), "b": 0.5})
     assert np.isnan(fr.logGBF)
 
@@ -172,7 +173,7 @@ def test_bad_mode_raises():
 
 def test_serialization_roundtrip(data, tmp_path):
     x, d = data
-    fr = fit_iminuit(abscissa=x, ordinate=d, model=model_linear, prior=PRIORS,
+    fr = fit_iminuit(strategy=1, abscissa=x, ordinate=d, model=model_linear, prior=PRIORS,
                      resample_fit=True, logGBF_mode="diag", tolerance=1e-6)
     with h5py.File(tmp_path / "f.h5", "w") as h:
         fr.serialize(h, node="fit")

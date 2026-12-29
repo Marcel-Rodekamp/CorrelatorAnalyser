@@ -361,7 +361,7 @@ def test_fit_linear_matches_derived_quantity(backend):
     if backend == "linear regression":
         result = fit(backend=backend, parameter_names=("B", "A"), **fit_kwargs(ordinate))
     else:
-        result = fit(backend=backend, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6,
+        result = fit(backend=backend, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, strategy=1,
                      **fit_kwargs(ordinate)) if backend != "lsqfit" else fit(
             backend=backend, model=line, p0={"A": 1.0, "B": 0.1}, **fit_kwargs(ordinate))
     response = wls_response(ordinate.cov)
@@ -377,7 +377,7 @@ def test_fit_correlated_error_equals_hessian():
     from correlatoranalyser import fit
 
     ordinate = gamma_data(correlator_like(2.0 + 0.3 * T_FIT, seed=51))
-    result = fit(backend="iminuit", model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
+    result = fit(backend="iminuit", strategy=1, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
     propagated = np.sqrt(np.diag(wls_response(ordinate.cov) @ ordinate.cov @ wls_response(ordinate.cov).T))
     for i, key in enumerate(["A", "B"]):
         assert float(result.params_hessian_err[key].mean) == pytest.approx(propagated[i], rel=1e-3)
@@ -402,7 +402,7 @@ def test_fit_nonlinear_response_matches_refits():
 
     raw = correlator_like(1.3 * np.exp(-0.4 * T_FIT), seed=53)
     ordinate = gamma_data(raw)
-    result = fit(backend="iminuit", model=expo, p0={"A": 1.0, "E": 0.3}, tolerance=1e-8, **fit_kwargs(ordinate))
+    result = fit(backend="iminuit", strategy=1, model=expo, p0={"A": 1.0, "E": 0.3}, tolerance=1e-8, **fit_kwargs(ordinate))
     W = np.linalg.inv(ordinate.cov)
     y_bar = np.asarray(ordinate.mean)
 
@@ -427,7 +427,7 @@ def test_fit_prior_adds_in_quadrature():
     raw = correlator_like(2.0 + 0.3 * T_FIT, seed=54)
     ordinate = gamma_data(raw)
     sdev = 0.01
-    result = fit(backend="iminuit", model=line, p0={"A": 1.0, "B": 0.1}, prior={"B": Prior(0.3, sdev)},
+    result = fit(backend="iminuit", strategy=1, model=line, p0={"A": 1.0, "B": 0.1}, prior={"B": Prior(0.3, sdev)},
                  tolerance=1e-6, **fit_kwargs(ordinate))
     X = np.stack([np.ones_like(T_FIT), T_FIT], axis=1)
     W = np.linalg.inv(ordinate.cov)
@@ -445,7 +445,7 @@ def test_fit_eval_propagates():
 
     raw = correlator_like(2.0 + 0.3 * T_FIT, seed=55)
     ordinate = gamma_data(raw)
-    result = fit(backend="iminuit", model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
+    result = fit(backend="iminuit", strategy=1, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
     prediction = result.eval(np.array([10.0]))
     assert prediction.use_gamma
     direct = result.params["A"] + 10.0 * result.params["B"]
@@ -456,8 +456,8 @@ def test_fit_variable_projection_matches_plain():
     from correlatoranalyser import fit
 
     ordinate = gamma_data(correlator_like(1.3 * np.exp(-0.4 * T_FIT), seed=56))
-    plain = fit(backend="iminuit", model=expo, p0={"A": 1.0, "E": 0.3}, tolerance=1e-8, **fit_kwargs(ordinate))
-    varpro = fit(backend="iminuit", model=expo, linear_params=["A"], p0={"E": 0.3}, tolerance=1e-8,
+    plain = fit(backend="iminuit", strategy=1, model=expo, p0={"A": 1.0, "E": 0.3}, tolerance=1e-8, **fit_kwargs(ordinate))
+    varpro = fit(backend="iminuit", strategy=1, model=expo, linear_params=["A"], p0={"E": 0.3}, tolerance=1e-8,
                  **fit_kwargs(ordinate))
     for key in ["A", "E"]:
         assert varpro.params[key].use_gamma
@@ -492,7 +492,7 @@ def test_serialize_fit_result(tmp_path):
     from correlatoranalyser import FitResult, fit
 
     ordinate = gamma_data(correlator_like(2.0 + 0.3 * T_FIT, seed=62))
-    result = fit(backend="iminuit", model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
+    result = fit(backend="iminuit", strategy=1, model=line, p0={"A": 1.0, "B": 0.1}, tolerance=1e-6, **fit_kwargs(ordinate))
     file = tmp_path / "fit.h5"
     with h5py.File(file, "w") as handle:
         result.serialize(handle, "fit")

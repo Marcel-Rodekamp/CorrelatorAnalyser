@@ -139,6 +139,7 @@ class TestDofPartialPriors:
 
         t, ordinate = self._make_data()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             p0={"A": 1.0, "E": 0.4},
@@ -159,6 +160,7 @@ class TestDofPartialPriors:
 
         t, ordinate = self._make_data()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             prior={"A": Prior(1.5, 5.0), "E": Prior(0.3, 5.0)},
@@ -182,6 +184,7 @@ class TestDofPartialPriors:
 
         t, ordinate = self._make_data()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             prior={"E": Prior(0.3, 5.0)},   # only E has a prior
@@ -231,6 +234,7 @@ class TestIminuitPartialPrior:
 
         t, ordinate = self._make_ordinate()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             prior={"E": Prior(0.3, 5.0)},
@@ -254,6 +258,7 @@ class TestIminuitPartialPrior:
 
         t, ordinate = self._make_ordinate()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             prior={"E": Prior(0.3, 5.0)},
@@ -277,6 +282,7 @@ class TestIminuitPartialPrior:
 
         t, ordinate = self._make_ordinate()
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             model=model,
             prior={"E": Prior(0.3, 5.0)},
@@ -329,6 +335,7 @@ class TestP0OverridesPriorStart:
 
         # Run 1: start from displaced prior mean (no p0 override)
         r_prior = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate, model=model,
             prior={"A": Prior(1.5, 5.0), "E": displaced_prior},
             central_value_fit=True, resample_fit=False,
@@ -336,6 +343,7 @@ class TestP0OverridesPriorStart:
 
         # Run 2: override start with a value close to truth via p0
         r_override = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate, model=model,
             prior={"A": Prior(1.5, 5.0), "E": displaced_prior},
             p0={"E": 0.35},   # good start overrides prior mean of 0.8

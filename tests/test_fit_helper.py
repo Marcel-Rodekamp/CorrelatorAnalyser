@@ -139,7 +139,7 @@ def _run(backend, resample_type, resample_prior, prior_seed=3):
         resample_fit   = True,
         resample_prior = resample_prior,
         prior_seed     = prior_seed,
-        **({"tolerance": 1e-6} if backend != "lsqfit" else {}),
+        **({"tolerance": 1e-6, "strategy": 1} if backend != "lsqfit" else {}),
     ), y
 
 
@@ -173,6 +173,7 @@ def test_lognormal_prior_resampled_in_log_space():
     x, y = _make_data("bst")
     p    = Prior(np.log(2.0), 0.2, dist="log-normal")
     res  = fit(
+        strategy=1,
         backend="iminuit", abscissa=x, ordinate=y, model=model_const_plus_free,
         prior={"c": p}, p0={"A": 1.0}, resample_fit=True, resample_prior=True, tolerance=1e-6,
     )
@@ -187,6 +188,7 @@ def test_lognormal_prior_resampled_in_log_space():
 def test_resample_prior_off_by_default():
     x, y = _make_data("bst")
     res  = fit(
+        strategy=1,
         backend="iminuit", abscissa=x, ordinate=y, model=model_const_plus_free,
         prior={"c": _PRIOR_C}, p0={"A": 1.0}, resample_fit=True, tolerance=1e-6,
     )

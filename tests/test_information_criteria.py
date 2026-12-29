@@ -66,6 +66,7 @@ def test_no_prior_collapse(data, fitter, correlated):
     fr = fitter(
         abscissa=X, ordinate=data, model=model, p0={"m": 2.0, "b": 0.5}, resample_fit=True,
         central_value_fit_correlated=correlated, resample_fit_correlated=correlated,
+        **({"strategy": 1} if fitter is fit_iminuit else {}),
     )
     for get in (lambda d: d.mean, lambda d: d.rspl):
         np.testing.assert_allclose(get(fr.RIC), get(fr.TIC), rtol=1e-8)
@@ -90,6 +91,7 @@ def test_svdcut_offset(data):
     ev = np.linalg.eigvalsh(data.cov)
     svdcut = 0.5 * (ev[1] + ev[2]) / ev[-1]
     fr = fit_iminuit(
+        strategy=1,
         abscissa=X, ordinate=data, model=model, p0={"m": 2.0, "b": 0.5},
         central_value_fit_correlated=True, svdcut=svdcut,
     )
@@ -104,6 +106,7 @@ def test_priors_match_closed_form(data, fitter, cv_correlated, rs_correlated, re
     fr = fitter(
         abscissa=X, ordinate=data, model=model, prior=PRIORS, resample_fit=True, resample_prior=resample_prior,
         central_value_fit_correlated=cv_correlated, resample_fit_correlated=rs_correlated,
+        **({"strategy": 1} if fitter is fit_iminuit else {}),
     )
     assert fr.RIC.mean == pytest.approx(reference_ric(data.mean, data.cov, weight(data, cv_correlated), PRIORS), abs=1e-3)
     prior_rs = _resample_priors(PRIORS, NBST, "bst") if resample_prior else [PRIORS] * NBST
@@ -115,6 +118,7 @@ def test_priors_match_closed_form(data, fitter, cv_correlated, rs_correlated, re
 def test_hybrid_matches_closed_form(data):
     """The adam-iminuit hybrid passes the priors of each resample on as well."""
     fr = fit_adam_iminuit_hybrid(
+        strategy=1,
         abscissa=X, ordinate=data, model=model, prior=PRIORS, resample_fit=True, resample_prior=True, tolerance=1e-6,
     )
     W = weight(data, False)
@@ -125,14 +129,14 @@ def test_hybrid_matches_closed_form(data):
 def test_parallel_equals_serial(data):
     """Nproc must not change the resample TIC and RIC."""
     kwargs = dict(abscissa=X, ordinate=data, model=model, prior=PRIORS, resample_fit=True, resample_prior=True)
-    serial, parallel = fit_iminuit(**kwargs), fit_iminuit(**kwargs, Nproc=2)
+    serial, parallel = fit_iminuit(strategy=1, **kwargs), fit_iminuit(strategy=1, **kwargs, Nproc=2)
     np.testing.assert_allclose(parallel.TIC.rspl, serial.TIC.rspl, rtol=1e-8)
     np.testing.assert_allclose(parallel.RIC.rspl, serial.RIC.rspl, rtol=1e-8)
 
 
 def test_wide_and_narrow_prior_limits(data):
     """P -> 0 gives the TIC without priors, P -> infinity gives chi2_d(mu) - 2 d_K."""
-    free = fit_iminuit(abscissa=X, ordinate=data, model=model, p0={"m": 2.0, "b": 0.5})
+    free = fit_iminuit(strategy=1, abscissa=X, ordinate=data, model=model, p0={"m": 2.0, "b": 0.5})
     W = weight(data, False)
     wide = {k: Prior(p.mean, 1e6) for k, p in PRIORS.items()}
     assert fit_lsqfit(abscissa=X, ordinate=data, model=model, prior=wide).RIC == pytest.approx(free.TIC, abs=1e-4)
@@ -163,7 +167,7 @@ def test_lognormal_backends_agree(data):
     """iminuit and lsqfit agree for a log-normal prior."""
     prior = {"m": Prior(np.log(2.0), 0.05, "log-normal"), "b": Prior(0.5, 0.02)}
     kwargs = dict(abscissa=X, ordinate=data, model=model, prior=prior, resample_fit=True)
-    a, b = fit_iminuit(**kwargs), fit_lsqfit(**kwargs)
+    a, b = fit_iminuit(strategy=1, **kwargs), fit_lsqfit(**kwargs)
     assert a.RIC.mean == pytest.approx(b.RIC.mean, abs=1e-3)
     np.testing.assert_allclose(a.RIC.rspl, b.RIC.rspl, atol=1e-3)
 
@@ -207,7 +211,7 @@ def test_normal_prior_at_zero(data):
 def test_old_files_and_alias(data, tmp_path):
     """Files with 'expected_AIC' and no 'RIC' load, print and serialise; expected_AIC is TIC."""
     for resample in (False, True):
-        fr = fit_iminuit(abscissa=X, ordinate=data, model=model, prior=PRIORS, resample_fit=resample)
+        fr = fit_iminuit(strategy=1, abscissa=X, ordinate=data, model=model, prior=PRIORS, resample_fit=resample)
         assert fr.expected_AIC is fr.TIC
         path = tmp_path / f"old_{resample}.h5"
         with h5py.File(path, "w") as h5f:

@@ -563,6 +563,7 @@ class TestHessianParameterRecovery:
         """Single-exp: A and E must be recovered within 3sigma with analytic Hessian."""
         t, ordinate, true_params = single_exp_data
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=cv, central_value_fit_correlated=cv_corr,
             resample_fit=rs,      resample_fit_correlated=rs_corr,
@@ -575,6 +576,7 @@ class TestHessianParameterRecovery:
         """Double-exp: all four params must be recovered within 3sigma."""
         t, ordinate, true_params = double_exp_data
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=cv, central_value_fit_correlated=cv_corr,
             resample_fit=rs,      resample_fit_correlated=rs_corr,
@@ -587,6 +589,7 @@ class TestHessianParameterRecovery:
         """params_hessian_err must be present and positive when analytic Hessian is used."""
         t, ordinate, _ = single_exp_data
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=cv, central_value_fit_correlated=cv_corr,
             resample_fit=rs,      resample_fit_correlated=rs_corr,
@@ -646,6 +649,7 @@ class TestHessianVsGradErrors:
     def _run_with_hess(self, single_exp_data, cv_corr):
         t, ordinate, _ = single_exp_data
         return fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=True, central_value_fit_correlated=cv_corr,
             resample_fit=False, model=model_single_exp, p0=self._p0,
@@ -655,6 +659,7 @@ class TestHessianVsGradErrors:
         t, ordinate, _ = single_exp_data
         with _temporarily_remove(model_single_exp, "hessian"):
             result = fit_iminuit(
+                strategy=1,
                 abscissa=t, ordinate=ordinate,
                 central_value_fit=True, central_value_fit_correlated=cv_corr,
                 resample_fit=False, model=model_single_exp, p0=self._p0,
@@ -703,6 +708,7 @@ class TestHessianWithPriors:
         """Normal prior on E: recovery must succeed with analytic Hessian."""
         t, ordinate, true_params = single_exp_data
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=True, resample_fit=False,
             model=model_single_exp,
@@ -714,6 +720,7 @@ class TestHessianWithPriors:
         """Log-normal prior on E with positivity limit: recovery within 3sigma."""
         t, ordinate, true_params = single_exp_data
         result = fit_iminuit(
+            strategy=1,
             abscissa=t, ordinate=ordinate,
             central_value_fit=True, resample_fit=False,
             model=model_single_exp,

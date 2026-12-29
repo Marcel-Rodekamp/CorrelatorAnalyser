@@ -68,6 +68,7 @@ def _fit_with_intercept(nbst: int = NBST, correlated: bool = False) -> FitResult
     """y = m·x + b  (2 parameters, dof = NDATA - 2)."""
     x, ordinate = _make_linear_data(nbst)
     return fit_iminuit(
+            strategy=1,
             abscissa=x,
             ordinate=ordinate,
             central_value_fit=True,
@@ -82,6 +83,7 @@ def _fit_no_intercept(nbst: int = NBST, correlated: bool = False) -> FitResult:
     """y = m·x  (1 parameters, dof = NDATA - 1)."""
     x, ordinate = _make_linear_data(nbst)
     return fit_iminuit(
+            strategy=1,
             abscissa=x,
             ordinate=ordinate,
             central_value_fit=True,
