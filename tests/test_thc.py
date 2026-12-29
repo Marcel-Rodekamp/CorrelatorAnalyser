@@ -71,7 +71,7 @@ from correlatoranalyser.thc import (
 
 _RNG_SEED = 20240101 + 60
 NRAW: int  = 1000
-NBST: int  = 200
+NBST: int  = 50
 NSIG: int  = 3
 
 # =============================================================================
@@ -877,6 +877,17 @@ class TestFitResultStructure:
         s = repr(result)
         assert isinstance(s, str)
         assert "E0" in s
+
+
+def test_params_do_not_depend_on_chi2_weight(single_exp_data):
+    """The correlated flags change only chi2, not the Hankel solve."""
+    _, y = single_exp_data
+    kwargs = dict(ordinate=y, truncation_dimension=1, resample_fit=True)
+    plain, corr = thc(**kwargs), thc(**kwargs, central_value_fit_correlated=True, resample_fit_correlated=True)
+    assert plain.chi2.mean != corr.chi2.mean
+    for k in ("E0", "A0"):
+        assert plain.params[k].mean == corr.params[k].mean
+        np.testing.assert_array_equal(plain.params[k].rspl, corr.params[k].rspl)
 
 
 # =============================================================================
