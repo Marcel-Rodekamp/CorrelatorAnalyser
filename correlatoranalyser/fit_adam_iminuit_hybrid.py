@@ -568,6 +568,7 @@ def fit_adam_iminuit_hybrid(
 
     # Silently drop priors on linear parameters (matches varproj backend behaviour).
     if use_varproj and prior is not None:
+        prior = dict(prior)
         for key in list(linear_params):
             if key in prior:
                 prior.pop(key)

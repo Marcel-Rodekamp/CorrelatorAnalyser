@@ -491,6 +491,7 @@ def fit_iminuit(
 
     # Silently drop priors on linear parameters — they are meaningless here
     if prior is not None:
+        prior = dict(prior)
         for key in list(linear_params):
             if key in prior:
                 prior.pop(key)
