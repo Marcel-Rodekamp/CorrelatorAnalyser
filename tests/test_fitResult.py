@@ -1,7 +1,7 @@
 """
 Unit tests for FitResult (fitResult.py).
 
-The end-to-end tests (test_fit_iminuit.py etc.) already exercise
+The end-to-end tests (test_fit_backends.py etc.) already exercise
 import_from_* indirectly.  This module tests the remaining public API
 of FitResult in isolation, building minimal FitResult objects by hand
 rather than running a full fit.
