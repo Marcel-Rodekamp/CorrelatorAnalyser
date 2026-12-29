@@ -310,11 +310,7 @@ class TestP0OverridesPriorStart:
     """
 
     def test_minuit_starts_from_p0_not_prior_mean(self):
-        """
-        We verify via number_function_calls: starting at the true value
-        (p0 overrides prior mean) should converge in fewer steps than
-        starting at a displaced prior mean.
-        """
+        """E starts at its p0 although it has a prior; A, which has only a prior, starts at the prior mean."""
         try:
             from correlatoranalyser import Data
             from correlatoranalyser.fit_iminuit import fit_iminuit
@@ -331,36 +327,16 @@ class TestP0OverridesPriorStart:
         def model(t, p):
             return p["A"] * np.exp(-p["E"] * t)
 
-        displaced_prior = Prior(0.8, 0.5)  # mean far from truth (0.3)
-
-        # Run 1: start from displaced prior mean (no p0 override)
-        r_prior = fit_iminuit(
+        result = fit_iminuit(
             strategy=1,
             abscissa=t, ordinate=ordinate, model=model,
-            prior={"A": Prior(1.5, 5.0), "E": displaced_prior},
+            prior={"A": Prior(1.4, 5.0), "E": Prior(0.8, 0.5)},
+            p0={"E": 0.35},
             central_value_fit=True, resample_fit=False,
         )
 
-        # Run 2: override start with a value close to truth via p0
-        r_override = fit_iminuit(
-            strategy=1,
-            abscissa=t, ordinate=ordinate, model=model,
-            prior={"A": Prior(1.5, 5.0), "E": displaced_prior},
-            p0={"E": 0.35},   # good start overrides prior mean of 0.8
-            central_value_fit=True, resample_fit=False,
-        )
-
-        # Both must converge to a similar minimum (same regularised chi2 landscape).
-        np.testing.assert_allclose(
-            r_prior.params["E"].mean, r_override.params["E"].mean,
-            atol=0.02,
-            err_msg="Both runs must converge to the same E regardless of start",
-        )
-
-        # The run with the better start should use ≤ function calls.
-        assert r_override.number_function_calls <= r_prior.number_function_calls + 500, (
-            "Overriding to a better start should not require drastically more calls"
-        )
+        start = {param.name: param.value for param in result.fit_output.init_params}
+        assert start == {"A": 1.4, "E": 0.35}
 
 
 # =============================================================================
