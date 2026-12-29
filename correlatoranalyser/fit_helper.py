@@ -38,14 +38,36 @@ def _validate_inputs(abscissa, ordinate, model, prior, p0):
         )
 
 
+def _prior_centre(p):
+    """
+    Return the centre of a prior in parameter space, the default start value of a fit.
+
+    Parameters
+    ----------
+    p : Prior
+
+    Returns
+    -------
+    float
+        mean, exp(mean) or log(mean) for normal, log-normal and exp-normal. An exp-normal prior with
+        mean <= 0 has no centre in parameter space; its mean is returned.
+    """
+    if p.dist == "log-normal":
+        return float(np.exp(p.mean))
+    if p.dist == "exp-normal" and p.mean > 0:
+        return float(np.log(p.mean))
+    return p.mean
+
+
 def _get_p0(prior, p0):
     r"""
         Return a plain float dict of starting values.
  
-        Merges *prior* means and *p0* into a single dict so that **partial
+        Merges *prior* centres and *p0* into a single dict so that **partial
         coverage** is supported.  The rules are applied in order:
  
-        1. For every parameter in *prior*, use ``prior[k].mean`` as its start.
+        1. For every parameter in *prior*, start at its centre in parameter space
+           (``_prior_centre``).
         2. For every parameter in *p0*, override the value from step 1 (or add
            it if the parameter has no prior at all).
  
@@ -54,7 +76,7 @@ def _get_p0(prior, p0):
         ==============================  ==================  ========================
         Coverage                        Start value         Regularised?
         ==============================  ==================  ========================
-        prior only                      ``prior[k].mean``   yes
+        prior only                      prior centre        yes
         p0 only                         ``p0[k]``           no
         both (same key)                 ``p0[k]``           yes (prior still active)
         ==============================  ==================  ========================
@@ -71,12 +93,20 @@ def _get_p0(prior, p0):
         -------
         dict[str, float]
             Complete start-value dict covering all parameters from either source.
+
+        Raises
+        ------
+        ValueError
+            If *p0* is not positive for a parameter with a log-normal prior.
     """
     result: dict = {}
     if prior is not None:
         for k, v in prior.items():
-            result[k] = v.mean          # default start: prior centre
+            result[k] = _prior_centre(v)
     if p0 is not None:
+        for k, v in p0.items():
+            if prior is not None and k in prior and prior[k].dist == "log-normal" and not v > 0:
+                raise ValueError(f"p0['{k}'] = {v} must be positive for a log-normal prior.")
         result.update(p0)               # p0 always wins
     return result
  

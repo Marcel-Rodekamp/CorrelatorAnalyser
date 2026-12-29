@@ -95,7 +95,7 @@ All backends are accessed through the single `fit(backend=..., ...)` entry point
 
 ### Priors
 
-Gaussian and log-normal priors are supported by the `lsqfit` and `iminuit` backends:
+Gaussian and log-normal priors are supported by the `lsqfit` and `iminuit` backends. Priors that are Gaussian in `exp(theta)` (`dist="exp-normal"`) are supported by `iminuit` only; `lsqfit` raises a `ValueError`:
 
 ```python
 from correlatoranalyser.prior import Prior

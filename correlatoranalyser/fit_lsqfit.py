@@ -26,8 +26,8 @@ def _check_lsqfit_prior_coverage(prior, p0):
     prior : dict[str, Prior] | None
     p0    : dict
         The *merged* start-value dict returned by ``_get_p0(prior, user_p0)``.
-        It already contains every parameter (prior-covered ones have prior.mean
-        merged in); what we check is whether any key in p0 has no Prior entry.
+        It already contains every parameter (prior-covered ones have the prior
+        centre merged in); what we check is whether any key in p0 has no Prior entry.
     """
     if prior is None:
         return   # pure p0 path — always fine
@@ -45,8 +45,30 @@ def _check_lsqfit_prior_coverage(prior, p0):
             "prior + p0 usage."
         )
 
+
+def _check_lsqfit_prior_dists(prior):
+    """
+    Raise ValueError if a prior distribution is not supported by the lsqfit backend.
+
+    Parameters
+    ----------
+    prior : dict[str, Prior] | None
+    """
+    unsupported = [k for k, p in (prior or {}).items() if p.dist not in ("normal", "log-normal")]
+    if unsupported:
+        raise ValueError(
+            "The lsqfit backend supports only normal and log-normal priors. Parameter(s) with an "
+            f"exp-normal prior: {unsupported}. Use backend='iminuit' instead."
+        )
+
+
 def _build_lsqfit_args(abscissa, ordinate_gvar, model, prior, p0, correlated, svdcut, maxiter):
-    """Return a kwargs dict ready to pass to lsqfit.nonlinear_fit."""
+    """
+    Return a kwargs dict ready to pass to lsqfit.nonlinear_fit.
+
+    ``p0`` is given in parameter space; entries with a log-normal prior are passed as ``log(key)``,
+    the variable lsqfit fits.
+    """
     args = {"fcn": model, "maxit": maxiter}
 
     if svdcut is not None:
@@ -56,15 +78,12 @@ def _build_lsqfit_args(abscissa, ordinate_gvar, model, prior, p0, correlated, sv
 
     if prior is not None:
         args["prior"] = {
-            (k if prior[k].dist == "normal" else f"log({k})"): (
-                prior[k].gvar()                          # normal  → gvar(mean, sdev)
-                if prior[k].dist == "normal"
-                else gv.gvar(prior[k].mean, prior[k].sdev)  # log-normal → plain gvar
-            )
-            for k in prior
+            (f"log({k})" if p.dist == "log-normal" else k): gv.gvar(p.mean, p.sdev)
+            for k, p in prior.items()
         }
     if p0 is not None:
-        args["p0"] = p0 
+        log_keys = {k for k, p in (prior or {}).items() if p.dist == "log-normal"}
+        args["p0"] = {(f"log({k})" if k in log_keys else k): (np.log(v) if k in log_keys else v) for k, v in p0.items()}
 
     data_key = "data" if correlated else "udata"
     args[data_key] = (abscissa, ordinate_gvar)
@@ -168,7 +187,7 @@ def fit_lsqfit(
         Model function with signature ``model(abscissa, params_dict) -> np.ndarray``.
         Must be compatible with gvar arithmetic.
     prior : dict[str, Prior] | None
-        Gaussian or log-normal priors keyed by parameter name.
+        Gaussian or log-normal priors keyed by parameter name; exp-normal raises a ValueError.
     resample_prior : bool
         Randomise the prior centres on every resample so that the prior uncertainty
         propagates into the resample errors (see ``fit_helper._resample_priors``).
@@ -177,7 +196,8 @@ def fit_lsqfit(
         Seed of the prior-centre randomisation; None → global ``prior.PRIOR_SEED``.
         (default: None)
     p0 : dict | None
-        Initial parameter values. Used when prior is None.
+        Initial parameter values in parameter space (theta, also for log-normal priors, where they
+        must be positive). Take precedence over the prior centres.
     svdcut : float | None
         SVD cut passed directly to lsqfit.
     logGBF_mode : str | None
@@ -195,6 +215,7 @@ def fit_lsqfit(
         raise ValueError("At least one of central_value_fit or resample_fit must be True.")
 
     _validate_inputs(abscissa, ordinate, model, prior, p0)
+    _check_lsqfit_prior_dists(prior)
 
     if Nproc is not None and (central_value_fit_correlated or resample_fit_correlated):
         raise ValueError(

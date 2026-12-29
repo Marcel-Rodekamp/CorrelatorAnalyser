@@ -84,11 +84,11 @@ class TestGetP0:
         result = _get_p0(None, None)
         assert result == {}
 
-    def test_lognormal_prior_mean_used_as_start(self):
-        """For a log-normal prior, prior.mean (in log-space) is used as start."""
+    def test_lognormal_prior_centre_used_as_start(self):
+        """For a log-normal prior, exp(prior.mean) is used as start."""
         prior = {"E": Prior(np.log(0.3), 0.5, dist="log-normal")}
         result = _get_p0(prior, None)
-        assert result["E"] == pytest.approx(np.log(0.3))
+        assert result["E"] == pytest.approx(0.3)
 
     def test_lognormal_prior_overridden_by_p0(self):
         """p0 can supply a linear-space start even when the prior is log-normal."""

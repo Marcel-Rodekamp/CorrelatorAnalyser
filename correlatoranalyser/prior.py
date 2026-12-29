@@ -45,9 +45,9 @@ class Prior:
     log(dE1(q)) while the physical quantity being priored is dE1(q) itself.  mean and sdev
     then live in the physical (exponentiated) space, not in the parameter space.
 
-    NOTE for 'exp-normal': fit_helper._get_p0 seeds a parameter from prior[key].mean, which
-    is the *exponentiated* value here and hence the wrong start for the log-parameter.  Pass
-    p0[key] = log(mean) explicitly; p0 takes precedence over the prior centre.
+    Without p0, fits start at the prior centre in parameter space: mean, exp(mean) or log(mean)
+    for normal, log-normal and exp-normal.  An exp-normal prior with mean <= 0 has no such centre
+    and starts at mean; pass p0 there.
 
     Parameters
     ----------
@@ -162,7 +162,8 @@ class Prior:
         """
         Convert a lsqfit prior dict (values are gvar.GVar) back to Prior objects.
 
-        lsqfit encodes log-normal priors as ``"log(key)"`` keys.
+        lsqfit encodes log-normal priors as ``"log(key)"`` keys, whose value is already
+        the Gaussian in log(theta), i.e. the space ``Prior.mean`` lives in.
         """
         import gvar as gv
 
@@ -171,7 +172,7 @@ class Prior:
             if key.startswith("log(") and key.endswith(")"):
                 param_name = key[4:-1]
                 out[param_name] = Prior(
-                    mean = float(gv.mean(gv.exp(value))),
+                    mean = float(gv.mean(value)),
                     sdev = float(gv.sdev(value)),
                     dist = "log-normal",
                 )
