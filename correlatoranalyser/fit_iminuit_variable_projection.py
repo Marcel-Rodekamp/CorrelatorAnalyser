@@ -8,7 +8,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 
-from .fit_helper import _attach_gamma_response
+from .fit_helper import _attach_gamma_response, _import_resample_fits, _minuit_failure
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _jacobian_fd, _resample_priors, _get_prior_seed
 
 # =============================================================================
@@ -613,41 +613,26 @@ def fit_iminuit(
     # ------------------------------------------------------------------
     if Nproc is None:
         out = _execute_fits(args, nres=list(range(Nres)))
-        errors = [(nres, out["error"][nres]) for nres in range(Nres) if out["error"][nres] is not None]
-        if errors:
-            nres, err = errors[0]
-            raise RuntimeError(f"Resample fit failed at nres={nres}: {err}") from err
-        for nres in range(Nres):
-            fit_result.import_from_iminuit(
-                out["minuit"][nres], 
-                model=model, 
-                variable_projection=out["varproj"][nres],
-                variable_projection_hessians=out["varproj_hessians"][nres],
-                prior=prior_rs[nres], 
-                cov = ordinate.cov,
-                W = W,
-                Ndata=int(np.prod(ordinate.shape)), 
-                nres=nres
-            )
+        fits = zip(out["nres"], out["minuit"], out["varproj"], out["varproj_hessians"], out["error"])
     else:
-        # run using a wrapper that returns varproj too
-        flat_vp = _run_parallel_varproj(args, Nres, Nproc)
-        errors  = [(nres, err) for nres, _, _, _, err in flat_vp if err is not None]
-        if errors:
-            for nres, err in errors:
-                print(f"Resample fit failed at nres={nres}: {err}")
-            raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
-        for nres, minuit, varproj, varproj_hessians, _ in flat_vp:
-            fit_result.import_from_iminuit(
-                minuit, 
-                model=model, 
-                variable_projection=varproj,
-                variable_projection_hessians=varproj_hessians,
-                prior=prior_rs[nres], 
-                cov = ordinate.cov,
-                W = W,
-                Ndata=int(np.prod(ordinate.shape)), 
-                nres=nres
-            )
+        fits = _run_parallel_varproj(args, Nres, Nproc)
+
+    linear = {}
+    outcomes = []
+    for nres, minuit, varproj, varproj_hessians, error in fits:
+        linear[nres] = (varproj, varproj_hessians)
+        outcomes.append((nres, minuit, error))
+
+    cov, Ndata = ordinate.cov, int(np.prod(ordinate.shape))
+
+    def import_fit(nres, minuit):
+        """Store one converged resample fit."""
+        varproj, varproj_hessians = linear[nres]
+        fit_result.import_from_iminuit(
+            minuit, model=model, variable_projection=varproj, variable_projection_hessians=varproj_hessians,
+            prior=prior_rs[nres], cov=cov, W=W, Ndata=Ndata, nres=nres
+        )
+
+    _import_resample_fits(fit_result, outcomes, _minuit_failure, import_fit, [*nl_params, *linear_params])
 
     return fit_result

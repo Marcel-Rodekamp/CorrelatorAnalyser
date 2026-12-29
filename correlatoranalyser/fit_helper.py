@@ -1,3 +1,4 @@
+import warnings
 import zlib
 
 import gvar as gv
@@ -344,3 +345,90 @@ def _attach_gamma_response(
     for i, k in enumerate(names):
         param = Data.import_gvar(params_gvar[i], mean=p_hat[k], Ndata=ordinate.Ndata, locked_mean=True)
         fit_result.params[k] = Data._inherit_gamma(param, ordinate)
+
+
+# =============================================================================
+# Import of resample fits
+# =============================================================================
+
+def _minuit_failure(minuit) -> str | None:
+    """
+    Reason why a Minuit fit did not converge.
+
+    Parameters
+    ----------
+    minuit : iminuit.Minuit
+        Instance after ``migrad()``.
+
+    Returns
+    -------
+    str | None
+        None if Minuit reports a valid minimum with finite chi2.
+    """
+    fmin = minuit.fmin
+    if fmin.is_valid and np.isfinite(fmin.fval):
+        return None
+    if fmin.has_reached_call_limit:
+        return "call limit reached"
+    return f"invalid minimum (EDM = {fmin.edm:.2g}, goal {fmin.edm_goal:.2g}, chi2 = {fmin.fval:.4g})"
+
+
+def _lsqfit_failure(nlf) -> str | None:
+    """
+    Reason why an lsqfit fit did not converge.
+
+    Parameters
+    ----------
+    nlf : lsqfit.nonlinear_fit
+        Completed fit.
+
+    Returns
+    -------
+    str | None
+        None if a stopping criterion was met with finite chi2.
+    """
+    if nlf.error is not None:
+        return str(nlf.error)
+    if nlf.stopping_criterion == 0:
+        return "no convergence within maxiter"
+    return None if np.isfinite(nlf.chi2) else "chi2 is not finite"
+
+
+def _import_resample_fits(fit_result, outcomes, failure, import_fit, param_names) -> None:
+    """
+    Import all resample fits; failed ones are stored as nan and summarised in one RuntimeWarning.
+
+    A fit fails if the minimiser raised or did not converge. Errors while importing a converged fit propagate.
+
+    Parameters
+    ----------
+    fit_result : FitResult
+        Result to fill.
+    outcomes : iterable of (int, Any, Exception | None)
+        Resample index, raw backend object and error of every fit.
+    failure : callable
+        ``failure(raw) -> str | None``, the reason why a fit did not converge.
+    import_fit : callable
+        ``import_fit(nres, raw)`` stores one converged fit.
+    param_names : list[str]
+        Names of all fit parameters.
+    """
+    failed = {}
+    for nres, raw, error in outcomes:
+        reason = error if error is not None else failure(raw)
+        if reason is None:
+            import_fit(nres, raw)
+        else:
+            text = f"{type(reason).__name__}: {reason}" if isinstance(reason, Exception) else reason
+            failed[nres] = (raw, text)
+
+    for nres, (raw, _) in failed.items():
+        fit_result.import_failed(nres, param_names, raw)
+
+    if failed:
+        first = min(failed)
+        warnings.warn(
+            f"{len(failed)} of {fit_result.Nresample} resample fits failed and are stored as nan, see "
+            f"FitResult.failed_resamples(). First failure at nres={first}: {failed[first][1]}",
+            RuntimeWarning, stacklevel=3,
+        )

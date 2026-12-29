@@ -10,7 +10,7 @@ import warnings
 from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
-from .fit_helper import _attach_gamma_response
+from .fit_helper import _attach_gamma_response, _import_resample_fits, _lsqfit_failure
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # =============================================================================
@@ -279,13 +279,7 @@ def fit_lsqfit(
     # ------------------------------------------------------------------
     if Nproc is None:
         out = _execute_fit(args, nres=list(range(Nres)))
-        errors = [(n, out["error"][n]) for n in range(Nres) if out["error"][n] is not None]
-        if errors:
-            n, err = errors[0]
-            raise RuntimeError(f"Resample fit failed at nres={n}: {err}") from err
-        for nres in range(Nres):
-            fit_result.import_from_lsqfit(out["nlf"][nres], cov=ordinate.cov, W = W, nres=nres)
-
+        outcomes = zip(out["nres"], out["nlf"], out["error"])
     else:
         blockSize = Nres // Nproc
         Nrest     = Nres % Nproc
@@ -311,21 +305,18 @@ def fit_lsqfit(
             with mp.Pool(processes=Nproc) as pool:
                 results = pool.starmap(_execute_fit_parallel, inputs)
 
-        errors = []
-        for result in results:
-            for res_id, nres in enumerate(result["nres"]):
-                if result["error"][res_id] is not None:
-                    errors.append((nres, result["error"][res_id]))
-                    continue
-                try:
-                    nlf = loads(result["nlf"][res_id])
-                    fit_result.import_from_lsqfit(nlf=nlf, cov=ordinate.cov, W = W, nres=nres)
-                except Exception as e:
-                    errors.append((nres, f"import_from_lsqfit failed: {e}"))
+        outcomes = [
+            (nres, loads(nlf) if nlf is not None else None, error)
+            for result in results
+            for nres, nlf, error in zip(result["nres"], result["nlf"], result["error"])
+        ]
 
-        if errors:
-            for nres, err in errors:
-                print(f"Resample fit failed at nres={nres}: {err}")
-            raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
+    cov = ordinate.cov
+
+    def import_fit(nres, nlf):
+        """Store one converged resample fit."""
+        fit_result.import_from_lsqfit(nlf=nlf, cov=cov, W=W, nres=nres)
+
+    _import_resample_fits(fit_result, outcomes, _lsqfit_failure, import_fit, list(start_vals))
 
     return fit_result

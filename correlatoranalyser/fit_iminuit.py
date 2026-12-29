@@ -8,7 +8,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
-from .fit_helper import _attach_gamma_response
+from .fit_helper import _attach_gamma_response, _import_resample_fits, _minuit_failure
 
 # =============================================================================
 # Cost function constructors
@@ -458,30 +458,18 @@ def fit_iminuit(
     # ------------------------------------------------------------------
     if Nproc is None:
         out = _execute_fits(args, nres=list(range(Nres)))
-        errors = [(nres, out["error"][nres]) for nres in range(Nres) if out["error"][nres] is not None]
-        if errors:
-            nres, err = errors[0]
-            raise RuntimeError(f"Resample fit failed at nres={nres}: {err}") from err
-        for nres in range(Nres):
-            fit_result.import_from_iminuit(
-                out["minuit"][nres], 
-                model=model, 
-                prior=prior_rs[nres],
-                cov = ordinate.cov,
-                W = W,
-                Ndata=int(np.prod(ordinate.shape)), nres=nres
-            )
+        outcomes = zip(out["nres"], out["minuit"], out["error"])
     else:
-        flat = _run_parallel(_execute_fits, args, Nres, Nproc)
-        errors = [(nres, err) for nres, _, err in flat if err is not None]
-        if errors:
-            for nres, err in errors:
-                print(f"Resample fit failed at nres={nres}: {err}")
-            raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
-        for nres, minuit, _ in flat:
-            fit_result.import_from_iminuit(
-                minuit, model=model, prior=prior_rs[nres], cov=ordinate.cov, W=W,
-                Ndata=int(np.prod(ordinate.shape)), nres=nres
-            )
+        outcomes = _run_parallel(_execute_fits, args, Nres, Nproc)
+
+    cov, Ndata = ordinate.cov, int(np.prod(ordinate.shape))
+
+    def import_fit(nres, minuit):
+        """Store one converged resample fit."""
+        fit_result.import_from_iminuit(
+            minuit, model=model, prior=prior_rs[nres], cov=cov, W=W, Ndata=Ndata, nres=nres
+        )
+
+    _import_resample_fits(fit_result, outcomes, _minuit_failure, import_fit, param_names)
 
     return fit_result

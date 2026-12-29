@@ -9,7 +9,7 @@ from .data import Data
 from .prior import Prior
 from .fitResult import FitResult
 
-from .fit_helper import _attach_gamma_response
+from .fit_helper import _attach_gamma_response, _import_resample_fits, _minuit_failure
 from .fit_helper import _validate_inputs, _get_p0, _get_abscissa, _compute_cov_inv, _resample_priors, _get_prior_seed
 
 # Cost-function builders — plain iminuit path
@@ -744,103 +744,35 @@ def fit_adam_iminuit_hybrid(
     # ------------------------------------------------------------------
     if Nproc is None:
         out = _execute(args, nres=list(range(Nres)))
-
         if use_varproj:
-            errors = [
-                (i, out["error"][i]) for i in range(Nres)
-                if out["error"][i] is not None
-            ]
-            if errors:
-                nres, err = errors[0]
-                raise RuntimeError(f"Resample fit failed at nres={nres}: {err}") from err
-            for nres in range(Nres):
-                fit_result.import_from_adam(
-                    cost_history = out["adam_chi2_history"][nres],
-                    nres = nres
-                )
-                fit_result.import_from_iminuit(
-                    out["minuit"][nres],
-                    model               = model,
-                    variable_projection = out["varproj"][nres],
-                    variable_projection_hessians = out["varproj_hessians"][nres],
-                    prior               = prior_rs[nres],
-                    Ndata               = Ndata,
-                    cov                 = ordinate.cov,
-                    W                   = W,
-                    nres                = nres,
-                )
+            fits = zip(out["nres"], out["minuit"], out["varproj"], out["varproj_hessians"], out["adam_chi2_history"],
+                       out["error"])
         else:
-            errors = [
-                (i, out["error"][i]) for i in range(Nres)
-                if out["error"][i] is not None
-            ]
-            if errors:
-                nres, err = errors[0]
-                raise RuntimeError(f"Resample fit failed at nres={nres}: {err}") from err
-            for nres in range(Nres):
-                fit_result.import_from_adam(
-                    cost_history = out["adam_chi2_history"][nres],
-                    nres = nres
-                )
-                fit_result.import_from_iminuit(
-                    out["minuit"][nres],
-                    model  = model,
-                    prior  = prior_rs[nres],
-                    Ndata  = Ndata,
-                    cov    = ordinate.cov,
-                    W      = W,
-                    nres   = nres,
-                )
-
+            fits = zip(out["nres"], out["minuit"], out["adam_chi2_history"], out["error"])
+    elif use_varproj:
+        fits = _execute_parallel_varproj(args, Nres, Nproc)
     else:
-        # Parallel path — reuse the same parallel helpers as the plain backends.
-        if use_varproj:
-            flat_vp = _execute_parallel_varproj(args, Nres, Nproc)
-            errors  = [(nres, err) for nres, _, _, _, _, err in flat_vp if err is not None]
+        fits = _execute_parallel_plain(args, Nres, Nproc)
 
-            if errors:
-                for nres, err in errors:
-                    print(f"Resample fit failed at nres={nres}: {err}")
-                raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
+    linear = {}
+    outcomes = []
+    for nres, minuit, *varproj_fields, adam_history, error in fits:
+        linear[nres] = varproj_fields if use_varproj else (None, None)
+        outcomes.append((nres, minuit, error))
+        if adam_history is not None:
+            fit_result.import_from_adam(cost_history=adam_history, nres=nres)
 
-            for nres, minuit, varproj, varproj_hessians, adam, _ in flat_vp:
-                fit_result.import_from_adam(
-                    cost_history = adam,
-                    nres = nres
-                )
-                fit_result.import_from_iminuit(
-                    minuit,
-                    model               = model,
-                    variable_projection = varproj,
-                    variable_projection_hessians = varproj_hessians,
-                    prior               = prior_rs[nres],
-                    cov    = ordinate.cov,
-                    W      = W,
-                    Ndata               = Ndata,
-                    nres                = nres,
-                )
-        else:
-            flat = _execute_parallel_plain(args, Nres, Nproc)
-            errors = [(nres, err) for nres, _, _, err in flat if err is not None]
+    cov = ordinate.cov
 
-            if errors:
-                for nres, err in errors:
-                    print(f"Resample fit failed at nres={nres}: {err}")
-                raise RuntimeError(f"{len(errors)} resample fit(s) failed.")
-            
-            for nres, minuit, adam, _ in flat:
-                fit_result.import_from_adam(
-                    cost_history = adam,
-                    nres = nres
-                )
-                fit_result.import_from_iminuit(
-                    minuit,
-                    model  = model,
-                    prior  = prior_rs[nres],
-                    cov    = ordinate.cov,
-                    W      = W,
-                    Ndata  = Ndata,
-                    nres   = nres,
-                )
+    def import_fit(nres, minuit):
+        """Store one converged resample fit."""
+        varproj, varproj_hessians = linear[nres]
+        fit_result.import_from_iminuit(
+            minuit, model=model, variable_projection=varproj, variable_projection_hessians=varproj_hessians,
+            prior=prior_rs[nres], cov=cov, W=W, Ndata=Ndata, nres=nres
+        )
+
+    all_params = [*nl_params, *linear_params] if use_varproj else nl_params
+    _import_resample_fits(fit_result, outcomes, _minuit_failure, import_fit, all_params)
 
     return fit_result

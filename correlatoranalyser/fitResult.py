@@ -110,13 +110,16 @@ def _deserialise_fcn(src_bytes: bytes, name: str) -> Callable | None:
 # =============================================================================
 
 def _make_param_data(resample_type: str | None, Nresample: int | None) -> Data:
-    """Return an empty, locked-mean Data object for a scalar fit parameter."""
-    return Data.empty(
+    """Return a locked-mean Data object for a scalar fit quantity; resamples are nan until a fit is imported."""
+    out = Data.empty(
         resample_type=resample_type,
         shape=None,
         Nresample=Nresample,
         locked_mean=True,
     )
+    if resample_type is not None:
+        out.rspl[:] = np.nan
+    return out
 
 
 def _strip_log_key(key: str) -> tuple[str, bool]:
@@ -238,14 +241,14 @@ class FitResult:
 
         # Initialise Data containers when resample fits are requested.
         if self.has_resamples:
-            self.chi2    = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.p_value = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.AIC     = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.expected_chi2 = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.expected_p_value = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.TIC     = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.RIC     = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
-            self.logGBF = Data.empty(resample_type=resample_type, shape=None, Nresample=Nresample, locked_mean=True)
+            self.chi2    = _make_param_data(resample_type, Nresample)
+            self.p_value = _make_param_data(resample_type, Nresample)
+            self.AIC     = _make_param_data(resample_type, Nresample)
+            self.expected_chi2 = _make_param_data(resample_type, Nresample)
+            self.expected_p_value = _make_param_data(resample_type, Nresample)
+            self.TIC     = _make_param_data(resample_type, Nresample)
+            self.RIC     = _make_param_data(resample_type, Nresample)
+            self.logGBF = _make_param_data(resample_type, Nresample)
 
         # Raw backend objects (not serialised).
         self.fit_output: Any = None                          # central value
@@ -286,6 +289,48 @@ class FitResult:
         return int(self.abscissa.shape[0])
 
     # ------------------------------------------------------------------
+    # Failed resample fits
+    # ------------------------------------------------------------------
+
+    def failed_resamples(self) -> list[int]:
+        """
+        Indices of the resamples whose fit failed, i.e. with a nan in at least one parameter.
+
+        Returns
+        -------
+        list[int]
+            Sorted resample indices; empty if all fits converged or no resamples were fitted.
+        """
+        if not self.has_resamples:
+            return []
+        return sorted({int(nres) for param in self.params.values() for nres in param.nan_resamples})
+
+    def import_failed(self, nres: int, param_names: list[str], fit_output: Any = None) -> None:
+        """
+        Store a failed resample fit: nan in every parameter and fit-quality quantity.
+
+        Parameters
+        ----------
+        nres : int
+            Resample index.
+        param_names : list[str]
+            Names of all fit parameters, needed if no other fit has been imported.
+        fit_output : Any
+            Raw backend object of the failed fit, kept in ``fit_output_rspl`` for inspection.
+        """
+        for key in param_names:
+            self._ensure_param(key)
+            self._ensure_hessian_err(key)
+        if self.Neval is None:
+            self.Neval = _make_param_data(self.resample_type, self.Nresample)
+        quality = (self.chi2, self.p_value, self.AIC, self.expected_chi2, self.expected_p_value, self.TIC, self.RIC,
+                   self.logGBF, self.Neval)
+        for data in (*self.params.values(), *self.params_hessian_err.values(), *quality):
+            data.rspl[nres] = np.nan
+        self._init_resample_store()
+        self.fit_output_rspl[nres] = fit_output
+
+    # ------------------------------------------------------------------
     # Evaluation
     # ------------------------------------------------------------------
 
@@ -301,7 +346,7 @@ class FitResult:
         Returns
         -------
         Data
-            Model prediction with the same resample structure as the fit.
+            Model prediction with the same resample structure as the fit; nan for failed resamples.
         """
         if self.fcn is None:
             raise RuntimeError("No model function (fcn) stored in this FitResult.")
@@ -321,7 +366,9 @@ class FitResult:
             )
             out.mean = mean
 
-            for nres in range(self.Nresample):
+            failed = self.failed_resamples()
+            out.rspl[failed] = np.nan
+            for nres in np.setdiff1d(np.arange(self.Nresample), failed):
                 rs_params = {k: v.rspl[nres] for k, v in self.params.items()}
                 out.rspl[nres] = self.fcn(abscissa, rs_params)
 
@@ -749,6 +796,9 @@ class FitResult:
                 lines.append(f"  RIC            = {self.RIC.mean:.3g}")
             if self.logGBF is not None and self.logGBF.mean is not None:
                 lines.append(f"  logGBF         = {self.logGBF.mean:.3g}")
+            n_failed = len(self.failed_resamples())
+            if n_failed:
+                lines.append(f"  failed fits    = {n_failed}/{self.Nresample} resamples (excluded from the errors below)")
         else:
             lines = [
                 f"FitResult[{truncation_report}{abscissa_range}, Ndata={self.Ndata}, resample:{resample_tag}]:",
@@ -768,7 +818,8 @@ class FitResult:
             prior_tag = f"  [{self.priors[key]}]" if key in self.priors else ""
 
             if self.has_resamples:
-                lines.append(f"    {key}: {p.gvar()}{prior_tag}")
+                err = p.nanserr if n_failed else p.serr
+                lines.append(f"    {key}: {gv.gvar(p.mean, err)}{prior_tag}")
             else:
                 lines.append(f"    {key}: {gv.gvar(p.mean, self.params_hessian_err[key].mean)}{prior_tag}")
 
