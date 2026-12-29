@@ -1,3 +1,5 @@
+import functools
+import inspect
 import numpy as np
 import operator
 import warnings
@@ -16,6 +18,45 @@ Number = Union[int, float, complex, np.floating]
 Real   = Union[int, float]
 
 HANDLED_FUNCTIONS_DATA = {}
+
+
+def _shift_axis(axis: int | Sequence[int] | None, ndim: int) -> int | tuple[int, ...]:
+    r"""
+        Translate an axis of the data to the axis of the resamples, which have the resample axis in front.
+
+        param:
+            - axis: int|Sequence[int]|None,     axis of the data; negative ones count from the end, None: all axes
+            - ndim: int,                        number of data axes
+    """
+    if axis is None:
+        return tuple(range(1, ndim + 1))
+    if isinstance(axis, (tuple, list)):
+        return tuple(_shift_axis(a, ndim) for a in axis)
+    return axis + 1 if axis >= 0 else axis
+
+
+def _reject_axis(func: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> None:
+    r"""
+        Raise if a numpy function without own implementation gets an axis for resample-mode Data.
+
+        Its axis would count the resample axis for the resamples but not for the central value.
+
+        param:
+            - func: callable,   numpy function that is not in HANDLED_FUNCTIONS_DATA
+            - args: tuple,      positional arguments
+            - kwargs: dict,     keyword arguments
+    """
+    if not any(isinstance(x, Data) and x.resample_type is not None for x in (*args, *kwargs.values())):
+        return
+    try:
+        given = inspect.signature(func).bind(*args, **kwargs).arguments
+    except (TypeError, ValueError):
+        return
+    for name in ("axis", "axes", "axis1", "axis2", "source", "destination"):
+        if given.get(name) is not None:
+            raise NotImplementedError(f"np.{func.__name__} with {name} is not implemented for Data, see _reduce in data.py")
+
+
 def implements(numpy_function):
     """Register an __array_function__ implementation for Data objects."""
     def decorator(func):
@@ -2103,6 +2144,7 @@ class Data:
         """
         if func in HANDLED_FUNCTIONS_DATA:
             return HANDLED_FUNCTIONS_DATA[func](*args, **kwargs)
+        _reject_axis(func, args, kwargs)
 
         if not all(issubclass(t, (np.ndarray, Data)) for t in types):
             raise NotImplementedError
@@ -2204,14 +2246,9 @@ def mean(a: Data, axis=None, dtype=None, out=None, keepdims=_NoValue, *, where=_
             return Data._inherit_gamma(Data.import_gvar(result, Ndata=a.Ndata), a)
         return result
 
-    if isinstance(axis, int):
-        axis_rspl = axis + 1
-    elif isinstance(axis, (tuple,list)):
-        axis_rspl = tuple( a+1 for a in axis )
-    elif axis is None:
-        axis_rspl = None
-    else:
+    if axis is not None and not isinstance(axis, (int, tuple, list)):
         raise AttributeError(f"Couldn't hanlde axis of type {type(axis)} ({axis=}). Expecting type: int,tuple,list or None ")
+    axis_rspl = _shift_axis(axis, a._rspl.ndim - 1)
 
     rspl_: np.ndarray = np.mean(
         a.rspl, 
@@ -2248,3 +2285,61 @@ def mean(a: Data, axis=None, dtype=None, out=None, keepdims=_NoValue, *, where=_
             Nresample     = a.Nresample,
             locked_mean   = a.locked_mean,
         )
+
+
+def _reduce(func: Callable[..., Any], a: Data, axis: int | Sequence[int] | None = None, **kwargs: Any) -> Any:
+    r"""
+        Reduce data axes with a numpy function; axis refers to the shape of the data, not to the resample axis.
+
+        param:
+            - func: callable,                   numpy function with the signature func(a, axis=None, ...)
+            - a: Data,                          data to reduce
+            - axis: int|Sequence[int]|None,     axis of the data, None: all axes (default: None)
+            - kwargs: dict,                     further arguments of func
+    """
+    if a.resample_type is None:
+        result = func(a._gvar, axis=axis, **kwargs)
+        if isinstance(result, np.ndarray) or hasattr(result, 'sdev'):
+            return Data._inherit_gamma(Data.import_gvar(result, Ndata=a.Ndata), a)
+        return result
+    return Data.import_resamples(
+        resample_type=a.resample_type,
+        mean=func(a._mean, axis=axis, **kwargs),
+        rspl=func(a._rspl, axis=_shift_axis(axis, a._rspl.ndim - 1), **kwargs),
+        rwf_rspl=a._rwf_rspl,
+        Ndata=a.Ndata,
+    )
+
+
+for _func in (np.sum, np.prod, np.max, np.min, np.std, np.var, np.median):
+    HANDLED_FUNCTIONS_DATA[_func] = functools.partial(_reduce, _func)
+
+
+def _join(func: Callable[..., Any], arrays: Sequence[Data], axis: int = 0) -> Data:
+    r"""
+        np.concatenate or np.stack for a sequence of Data; axis refers to the shape of the data.
+
+        param:
+            - func: callable,           np.concatenate or np.stack
+            - arrays: Sequence[Data],   Data of the same mode and number of resamples
+            - axis: int,                axis of the data (default: 0)
+    """
+    if not all(isinstance(a, Data) for a in arrays):
+        raise TypeError(f"np.{func.__name__} needs Data objects only")
+    first = arrays[0]
+    if any((a.resample_type, a.Nresample) != (first.resample_type, first.Nresample) for a in arrays):
+        raise ValueError(f"np.{func.__name__} needs Data with the same resample_type and Nresample")
+    if first.resample_type is None:
+        joined = Data.import_gvar(func([a._gvar for a in arrays], axis=axis), Ndata=first.Ndata)
+        return Data._inherit_gamma(joined, *arrays)
+    return Data.import_resamples(
+        resample_type=first.resample_type,
+        mean=func([a._mean for a in arrays], axis=axis),
+        rspl=func([a._rspl for a in arrays], axis=_shift_axis(axis, first._rspl.ndim - 1)),
+        rwf_rspl=first._rwf_rspl,
+        Ndata=first.Ndata,
+    )
+
+
+for _func in (np.concatenate, np.stack):
+    HANDLED_FUNCTIONS_DATA[_func] = functools.partial(_join, _func)
